@@ -13,6 +13,18 @@ Exemple pour quatre GIOANOLA USLF-20 à contact sec (1 impulsion par litre), un 
 
 **Sécurité** — Faire réaliser la partie secteur par un électricien qualifié après consignation de toutes les sources et vérification de l’absence de tension. Ne jamais ouvrir le secondaire d’un tore de courant lorsque son primaire est parcouru par un courant.
 
+### Proposition d’anti-rebond RC pour les quatre GIOANOLA
+
+[Schéma PDF](docs/cablage/Antirebond-GIOANOLA.pdf) · [Schéma PNG](docs/cablage/Antirebond-GIOANOLA.png)
+
+**Option à tester sur les contacts Reed réels.** Ce montage remplace le raccordement direct des contacts au GPIO dans le schéma général. Répéter le filtre près de l’ESP32 sur chaque entrée (GPIO25, 26, 27 et 32).
+
+- Relier chaque GPIO au 3,3 V par une résistance de 10 kΩ. Conserver le rappel interne et le comptage sur front descendant.
+- Relier le GPIO au premier fil du contact par une résistance de 1 kΩ et le second fil au GND.
+- Placer un condensateur électrolytique de 4,7 µF / 50 V entre le GPIO (+) et le GND (−). Seuls les rails 3,3 V et GND sont communs aux quatre filtres.
+
+Valider une voie à faible débit puis au débit maximal prévu. Comparer les variations de l’index mécanique et du compteur PCNT (1 impulsion par litre). Vérifier l’absence de doubles comptages et d’impulsions manquées avant de généraliser le montage.
+
 ## Installation
 
 1. Installer le firmware [MicroPython ESP32_GENERIC](https://micropython.org/download/ESP32_GENERIC/) via USB-C. Sauvegarder au préalable les fichiers présents sur la carte.
