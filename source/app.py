@@ -1,0 +1,363 @@
+
+from machine import UART, Pin, reset, Timer
+import network
+import time
+from umqtt.simple import MQTTClient
+from modbus_lib import ModbusJSY
+from config import *
+
+PROJECT_VERSION = "1.4.0"
+# Compatibilité avec un config.py V1.2.1 conservé sur la carte.
+MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
+
+
+def git_blob(path):
+    # Même identifiant court que la passerelle Aldes, calculé sur la carte.
+    try:
+        import os
+        import hashlib
+        import binascii
+        digest = hashlib.sha1()
+        digest.update(("blob %d" % os.stat(path)[6]).encode() + bytes(1))
+        with open(path, "rb") as stream:
+            while True:
+                chunk = stream.read(512)
+                if not chunk:
+                    break
+                digest.update(chunk)
+        return binascii.hexlify(digest.digest())[:12].decode()
+    except Exception as error:
+        print("Empreinte main.py indisponible", error)
+        return "indisponible"
+
+
+MAIN_BLOB = git_blob(globals().get("__file__", "app.py"))
+
+
+def publish_version(client):
+    for suffix, value in (("version", PROJECT_VERSION), ("main_git_blob", MAIN_BLOB)):
+        try:
+            client.publish((MQTT_TOPIC_BASE + "/" + suffix).encode(),
+                           value.encode(), retain=True)
+        except Exception as error:
+            print("Publication impossible", suffix, error)
+
+
+if DEBUG:
+    print("-----------------------------------------------------------")
+    print("main.py - Starting...")
+    
+# --------------- LED ---------------- #
+led = Pin(LED_PIN, Pin.OUT)
+
+# Timer 0 est réservé au journal RTC. Une seule impulsion LED par lot.
+led_timer = Timer(1)
+
+
+def led_ready(timer):
+    led.on()
+
+
+def indicate_batch():
+    led.off()
+    led_timer.init(mode=Timer.ONE_SHOT, period=50, callback=led_ready)
+
+
+def confirmed(client, key, payload):
+    """Un seul PUBLISH QoS 1 en vol, délai de socket conservé pendant PUBACK."""
+    import struct
+    from restore import encode_length, read_exact
+    topic = (MQTT_TOPIC_BASE + "/" + key).encode()
+    client.pid = client.pid % 65535 + 1
+    pid = struct.pack(">H", client.pid)
+    body = struct.pack(">H", len(topic)) + topic + pid + payload
+    frame = b"\x33" + encode_length(len(body)) + body
+    if client.sock.write(frame) != len(frame):
+        raise OSError("Publication MQTT incomplète")
+    if read_exact(client.sock, 4) != b"\x40\x02" + pid:
+        raise OSError("Acquittement MQTT invalide")
+
+
+def retained(client, key, payload):
+    client.publish((MQTT_TOPIC_BASE + "/" + key).encode(), payload, retain=True)
+
+
+SCALES = {"voltage": 10, "current": 100, "power": 1, "energy_pos": 1000,
+          "energy_neg": 1000, "power_factor": 100, "frequency": 100}
+
+
+def changed(key, value, previous):
+    if value == previous:
+        return False
+    if key.startswith("pulse/"):
+        return True
+    metric = key[4:] if (key.startswith("ch1_") or key.startswith("ch2_")) else key
+    step = MQTT_MIN_STEPS.get(metric, 1)
+    if step <= 1:
+        return True
+    scale = SCALES.get(metric)
+    if not scale:
+        return True
+    if metric == "power" and (value == 0 or previous == 0 or (value < 0) != (previous < 0)):
+        return True
+    return abs(round(value * scale) - round(previous * scale)) >= step
+
+
+def publish_batch(client, data, rows, cache, journal=None):
+    sent = False
+    for i, row in enumerate(rows):
+        prefix = "ch%d_" % (i + 1)
+        if not row["enabled"] and prefix not in cache:
+            # Un message retained vide efface la dernière valeur du broker.
+            for field in ("power", "voltage", "current", "power_factor", "energy_pos", "energy_neg"):
+                retained(client, prefix + field, b"")
+            cache[prefix] = None
+    for key, value in data.items():
+        if key in cache and not changed(key, value, cache[key]):
+            continue
+        payload = str(value).encode()
+        if key.startswith("pulse/") and (key.endswith("/count") or key.endswith("/total")):
+            if key.endswith("/count") and journal is not None:
+                import binascii
+                i = int(key.split("/")[1]) - 1
+                token = binascii.hexlify(journal.operations[i])
+                # Un même cumul représente la même révision, même après reconnexion.
+                revision = str(journal.revision(i, value)).encode()
+                confirmed(client, key[:-5] + "revision", revision + b":" + payload + b":" + token)
+            confirmed(client, key, payload)
+        else:
+            retained(client, key, payload)
+        cache[key] = value
+        sent = True
+        if DEBUG:
+            print("Publié MQTT:", key, "=>", value)
+    if sent:
+        indicate_batch()
+
+
+def ensure_wifi(wlan):
+    if wlan.isconnected():
+        return True
+    led.off()
+    print("Connexion Wi-Fi...")
+    try:
+        # L'ESP32 peut déjà être en cours de reconnexion automatique.
+        if wlan.status() != network.STAT_CONNECTING:
+            wlan.connect(WIFI_SSID, WIFI_PASSWORD)
+    except OSError as error:
+        print("Wi-Fi :", error)
+    for _ in range(WIFI_WAIT_S):
+        if wlan.isconnected():
+            break
+        time.sleep_ms(1000)
+    if not wlan.isconnected():
+        return False
+    print("Wi-Fi connecté", wlan.ifconfig())
+    return True
+
+
+def close_client(client):
+    led_timer.deinit()
+    led.off()
+    if client is not None and getattr(client, "sock", None) is not None:
+        try:
+            client.sock.close()
+        except OSError:
+            pass
+
+
+def mqtt_client(suffix=""):
+    return MQTTClient(
+        (MQTT_CLIENT_NAME + suffix).encode(), MQTT_BROKER, port=MQTT_PORT,
+        user=MQTT_USER.encode() if MQTT_USER else None,
+        password=MQTT_PASSWORD.encode() if MQTT_USER else None,
+        keepalive=2 * MQTT_PING_S,
+    )
+
+
+def connect_mqtt():
+    client = mqtt_client()
+    try:
+        client.set_last_will((MQTT_TOPIC_BASE + "/status").encode(), b"offline", retain=True)
+        client.connect(timeout=MQTT_TIMEOUT_S)
+    except Exception:
+        close_client(client)
+        raise
+    return client
+
+
+def check_ping(client):
+    # Session sans abonnement ni PUBACK en attente : seul PINGRESP est attendu.
+    client.ping()
+    if client.sock.read(2) != b"\xd0\x00":
+        raise OSError("PINGRESP absent ou invalide")
+
+
+def snapshot_counters(data, counters, journal):
+    for i, counter in enumerate(counters):
+        if journal is None or journal.checked & (1 << i):
+            counter.snapshot(data)
+
+
+def supervise(wlan, modbus, counters=(), web=None, journal=None):
+    import channels
+    import meters
+    import ota_boot
+    rows = None if web else channels.load()
+    meter_rows = meters.load(False) if counters and not web else None
+    client = None
+    failures = 0
+    last_values = {}
+    while True:
+        ota_boot.deadline()
+        if not wlan.isconnected():
+            close_client(client)
+            client = None
+            if not ensure_wifi(wlan):
+                if counters:
+                    print("Wi-Fi indisponible, index conservés")
+                    continue
+                print("Wi-Fi indisponible, redémarrage")
+                return reset()
+        if client is None:
+            print("Connexion MQTT", failures + 1)
+            try:
+                client = connect_mqtt()
+            except Exception as error:
+                print("Connexion MQTT impossible", error)
+            if client is not None:
+                if journal is not None:
+                    journal.empty_since = None
+                publish_version(client)
+                last_values.clear()
+                last_ping = time.ticks_ms()
+                js_online = None
+                misses = 0
+                announce = True
+                last_attempt = None
+                pulse_status = None
+                led.on()
+
+        if client is not None:
+            started = time.ticks_ms()
+            if journal is not None and journal.needs_check:
+                if last_attempt is None or time.ticks_diff(started, last_attempt) >= 30000:
+                    from restore import recover
+                    last_attempt = started
+                    recover(mqtt_client("-restore"), MQTT_TOPIC_BASE, journal, PROJECT_VERSION)
+            data = modbus.read_data() or {}
+            valid = bool(data)
+            snapshot_counters(data, counters, journal)
+            if web:
+                web.poll(data, True, last_values)
+            active = web.rows if web else rows
+            data = channels.apply(data, active)
+            active_meters = getattr(web, "meter_rows", None) if web else meter_rows
+            if active_meters is not None:
+                data = meters.apply(data, active_meters)
+            try:
+                if time.ticks_diff(time.ticks_ms(), last_ping) >= MQTT_PING_S * 1000:
+                    check_ping(client)
+                    last_ping = time.ticks_ms()
+                    failures = 0
+                misses = 0 if valid else min(3, misses + 1)
+                if not valid and (js_online is None or (js_online and misses == 3)):
+                    retained(client, "modbus/status", b"offline")
+                    js_online = False
+                if valid and not js_online:
+                    for key in list(last_values):
+                        if key == "frequency" or (key.startswith("ch") and len(key) > 4):
+                            del last_values[key]
+                if journal is not None and journal.protected and not journal.marked:
+                    journal.protect()
+                publish_batch(client, data, active, last_values, journal)
+                if valid and not js_online:
+                    retained(client, "modbus/status", b"online")
+                    js_online = True
+                if journal is not None and pulse_status != journal.checked:
+                    for i in range(4):
+                        bit = 1 << i
+                        if pulse_status is None or (pulse_status ^ journal.checked) & bit:
+                            retained(client, "pulse/%d/status" % (i+1),
+                                     b"online" if journal.checked & bit else b"offline")
+                    if pulse_status is None or (pulse_status == 15) != (journal.checked == 15):
+                        retained(client, "pulse/status", b"offline" if journal.needs_check else b"online")
+                    pulse_status = journal.checked
+                if announce:
+                    retained(client, "status", b"online")
+                    announce = False
+                failures = 0
+                if web and journal is not None and journal.checked == 15 and not journal.fault:
+                    ota_boot.healthy()
+                    manager = getattr(web, "ota", None)
+                    if manager is not None and manager.action:
+                        def flush():
+                            journal.checkpoint()
+                            if journal.fault or journal.busy:
+                                raise OSError("Journal non confirmé")
+                            final = {}
+                            snapshot_counters(final, counters, journal)
+                            final = meters.apply(final, web.meter_rows)
+                            publish_batch(client, final, active, last_values, journal)
+                            if tuple(c.count() for c in counters) != journal.saved:
+                                raise OSError("Impulsions pendant la préparation; réessayer au repos")
+                            check_ping(client)
+                        manager.perform(flush)
+            except OSError as error:
+                print("Session MQTT interrompue", error)
+                close_client(client)
+                client = None
+
+        if client is None:
+            if not wlan.isconnected():
+                continue
+            failures += 1
+            if failures >= MQTT_ATTEMPTS:
+                if not counters:
+                    return reset()
+                print("MQTT indisponible, index conservés")
+                failures = 0
+            if web:
+                for _ in range(MQTT_RETRY_S * 2):
+                    if not wlan.isconnected():
+                        break
+                    raw = modbus.read_data() or {}
+                    snapshot_counters(raw, counters, journal)
+                    web.poll(raw, False, last_values)
+                    time.sleep_ms(500)
+            else:
+                time.sleep(MQTT_RETRY_S)
+        else:
+            elapsed = time.ticks_diff(time.ticks_ms(), started)
+            time.sleep_ms(max(0, READ_INTERVAL - elapsed))
+
+
+def main():
+    from pulses import build_inputs
+    from index_store import startup_journal, RTCStorage
+    journal = startup_journal(INDEX_STORAGE, FRAM_ADDRESS)
+    counters = build_inputs(PULSE_INPUTS, (TX_PIN, RX_PIN, LED_PIN, 21, 22))
+    journal.attach(counters)
+    if journal.protected:
+        try:
+            journal.protect()
+        except OSError as error:
+            print("Marqueur Flash à réessayer", error)
+    wlan = network.WLAN(network.STA_IF)
+    wlan.active(True)
+    uart = UART(UART_ID, baudrate=9600, bits=8, parity=None, stop=1,
+                tx=Pin(TX_PIN), rx=Pin(RX_PIN), timeout=100, timeout_char=15)
+    modbus = ModbusJSY(uart, DEBUG)
+    web = None
+    if WEB_PORT:
+        from dashboard import Dashboard
+        try:
+            web = Dashboard(WEB_PORT, WEB_EDIT_KEY, "rtc" if isinstance(journal.backend, RTCStorage) else "fram", PROJECT_VERSION)
+            web.journal = journal
+        except OSError as error:
+            print("Serveur Web indisponible", error)
+    supervise(wlan, modbus, counters, web, journal)
+
+
+if __name__ == "__main__":
+    main()
