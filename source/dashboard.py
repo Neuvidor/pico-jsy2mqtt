@@ -37,7 +37,7 @@ class Dashboard:
         try:
             client.settimeout(0.35)
             self.handle(client, raw, mqtt, cache)
-        except (OSError, ValueError, TypeError, KeyError, IndexError, UnicodeError, MemoryError) as error:
+        except (OSError, ValueError, TypeError, KeyError, IndexError, MemoryError) as error:
             if isinstance(error, MemoryError):
                 import gc
                 gc.collect()

@@ -201,7 +201,7 @@ class Journal:
             self.revisions[i] = (number, count)
         return number
 
-    def restore(self, counts):
+    def restore(self, counts, only=FULL):
         """Comparer les bases au démarrage avant d'ajouter les fronts locaux."""
         if not self.needs_check:
             return
@@ -211,7 +211,7 @@ class Journal:
         offsets = [0]*4
         for i, value in enumerate(counts):
             bit = 1 << i
-            if checked & bit:
+            if checked & bit or not only & bit:
                 continue
             if value is False:
                 self.notes[i] = "Index MQTT invalide"
@@ -261,7 +261,7 @@ class Journal:
             raise ValueError("Absence non confirmée ou base déjà connue")
         if type(baseline) is not int or not 0 <= baseline < 1 << 64:
             raise ValueError("Index brut invalide")
-        self.restore(tuple(baseline if n == i else None for n in range(4)))
+        self.restore(tuple(baseline if n == i else None for n in range(4)), only=bit)
         if not self.checked & bit:
             raise OSError("Initialisation non confirmée")
         self.protect()
