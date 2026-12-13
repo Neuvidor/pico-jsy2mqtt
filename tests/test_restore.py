@@ -90,11 +90,11 @@ def test_recovery():
                 partial + frame(3, "1.5"), partial + frame(3, 1 << 64),
                 complete.replace(ACK, ACK[:-1]+b"\x80"), partial + frame(4, 3)]:
         client = reader(bad)
-        restore.recover(client, "JSY-MK-194G", j, "1.2.6")
+        restore.recover(client, "JSY-MK-194G", j, "1.3.0")
         client.sock.close.assert_called_once()
         assert not j.ready and j.counters[2].count() == 2
     client = reader(complete)
-    restore.recover(client, "JSY-MK-194G", j, "1.2.6")
+    restore.recover(client, "JSY-MK-194G", j, "1.3.0")
     request = client.sock.write.call_args_list[0].args[0]
     assert request.startswith(b"\x82") and request.count(b"/count") == 4 and b"total" not in request
     assert j.ready and j.saved == (21, 45, 1252, 0), j.saved
