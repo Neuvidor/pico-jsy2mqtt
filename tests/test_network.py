@@ -40,15 +40,18 @@ first, second = Mock(), Mock()
 wlan = scenario([sample, sample, Done()], [first, second],
                 [True, False, False, True, True, True])
 wlan.connect.assert_called_once()
+for connection in (first, second):
+    connection.publish.assert_any_call(b"JSY-MK-194G/version", b"1.2.1", retain=True)
+    connection.publish.assert_any_call(b"JSY-MK-194G/main_git_blob", app["MAIN_BLOB"].encode(), retain=True)
 first.sock.close.assert_called_once()
-assert first.publish.call_count == second.publish.call_count == 13
+assert first.publish.call_count == second.publish.call_count == 15
 machine.reset.assert_not_called()
 
 first, second = Mock(), Mock()
-first.publish.side_effect = [None, OSError()]
+first.publish.side_effect = [None, None, None, OSError()]
 scenario([sample, sample, Done()], [first, second])
 first.sock.close.assert_called_once()
-assert second.publish.call_count == 13
+assert second.publish.call_count == 15
 machine.reset.assert_not_called()
 
 clock.ticks_diff.return_value = 30000
@@ -59,7 +62,7 @@ for reply in (b"", b"bad", OSError("timeout")):
     scenario([sample, sample, Done()], [first, second])
     first.ping.assert_called_once()
     first.sock.close.assert_called_once()
-    assert second.publish.call_count == 13
+    assert second.publish.call_count == 15
     machine.reset.assert_not_called()
 
 clients = [Mock() for _ in range(5)]
@@ -82,5 +85,12 @@ online = Mock()
 online.sock.read.return_value = b"\xd0\x00"
 scenario([None, Done()], clients + [online], [False]*13 + [True]*20, [pulse])
 machine.reset.assert_not_called()
-online.publish.assert_called_once_with(b"JSY-MK-194G/pulse/1/count", b"42")
+online.publish.assert_called_with(b"JSY-MK-194G/pulse/1/count", b"42")
 print("OK - reprise réseau avec index, même sans JSY")
+
+metadata_error = Mock()
+clock.ticks_diff.return_value = 0
+metadata_error.publish.side_effect = [OSError(), None, None]
+scenario([{"frequency": 50}, Done()], [metadata_error])
+metadata_error.publish.assert_called_with(b"JSY-MK-194G/frequency", b"50")
+print("OK - reconnexion, version MQTT retenue et échec de publication simulé")

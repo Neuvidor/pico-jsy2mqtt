@@ -73,7 +73,15 @@ assert uart.write.call_args.args[0][:6] == b"\x02\x03\x00\x48\x00\x0e"
 wifi.WLAN.return_value.connect.assert_called_once()
 client.connect.assert_called_once()
 messages = [call.args for call in client.publish.call_args_list]
-assert len(dict(messages)) == 25
+assert len(dict(messages)) == 27
+import hashlib
+with open("source/main.py", "rb") as source:
+    main_bytes = source.read()
+expected = hashlib.sha1(b"blob %d\0" % len(main_bytes) + main_bytes).hexdigest()[:12]
+assert messages[:2] == [(b"JSY-MK-194G/version", b"1.2.1"),
+                        (b"JSY-MK-194G/main_git_blob", expected.encode())]
+assert all(call.kwargs == {"retain": True} for call in client.publish.call_args_list[:2])
+messages = messages[2:]
 assert dict(messages)[b"JSY-MK-194G/pulse/4/count"] == b"0"
 messages = [item for item in messages if b"/pulse/" not in item[0]]
 assert len(messages) == 14 and len(dict(messages[:13])) == 13

@@ -10,6 +10,28 @@ Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main]
 4. Vérifier `from esp32 import PCNT` (API MicroPython v1.27.0). Copier config.py, channels.py, dashboard.py, index.html, index_store.py, pulses.py, modbus_lib.py, boot.py puis main.py à la racine de la carte. Redémarrer. La console USB reste accessible sur UART0.
 5. Pour un essai en parallèle du Pico, modifier **MQTT_CLIENT_NAME et MQTT_TOPIC_BASE** sur l’ESP32 et utiliser un JSY distinct. Pour le remplacement, arrêter le Pico avant de reprendre ses paramètres.
 
+## V1.2.1 · Affichage adaptatif et identification MQTT
+
+Lors de la mise à jour depuis la V1.2, transférer ensemble main.py, dashboard.py et index.html à la racine de la carte. Conserver config.py et channels.json. Redémarrer puis actualiser le navigateur.
+
+| Largeur CSS | Navigation | Compteurs | Réglages des voies |
+|---|---|---|---|
+| < 600 px | Bas | Liste | Plein écran |
+| 600 à 1 023 px | Bas | 2 × 2 | Fenêtre |
+| 1 024 à 1 439 px | Latérale | 4 colonnes | Fenêtre |
+| ≥ 1 440 px | Latérale élargie | 4 colonnes | Fenêtre |
+
+La navigation pointe vers les mesures, les compteurs, le diagnostic de connexion et le choix de la voie à éditer. La largeur de la fenêtre détermine la disposition, y compris après rotation. Les graphiques restent calculés par le navigateur.
+
+À chaque connexion MQTT, deux messages sont envoyés avec retain=True sous MQTT_TOPIC_BASE, même sans JSY connecté.
+
+| Topic par défaut | Contenu |
+|---|---|
+| JSY-MK-194G/version | 1.2.1, défini par PROJECT_VERSION dans main.py et affiché sur la page |
+| JSY-MK-194G/main_git_blob | 12 premiers caractères du SHA-1 Git de main.py calculé au démarrage ou indisponible |
+
+Comparer le second message au début de la sortie de `git hash-object source/main.py`. Il identifie uniquement le fichier principal, y compris les fins de ligne. Il ne couvre ni les autres fichiers ni les réglages. Incrémenter PROJECT_VERSION pour chaque nouvelle livraison. Le broker peut conserver ces valeurs quand la carte est hors ligne. Vérifier la connexion séparément.
+
 ## V1.2 · Tableau de bord et personnalisation des voies JSY
 
 1. Sur la carte, conserver les paramètres Wi-Fi, MQTT et PCNT de la version précédente. Ajouter `WEB_PORT = 80` et `WEB_EDIT_KEY = ""` dans config.py. Pour modifier les voies, remplacer la chaîne vide par une clé ASCII privée et unique. Ne pas publier cette clé.
@@ -106,7 +128,7 @@ Adaptation de [la passerelle Aldes](https://github.com/Neuvidor/Open-connect-box
 
 ### Essais
 
-Depuis la racine, lancer `python3 tests/test_modbus.py`, `python3 tests/test_port.py`, `python3 tests/test_network.py`, `python3 tests/test_pulses.py` et `python3 tests/test_index_store.py`. Ces simulations utilisent des doublures du matériel et du réseau. Sur carte, couper puis rétablir séparément le point d’accès et le broker de test. Vérifier la reprise des 25 topics et la stabilité au repos pendant plusieurs cycles de ping.
+Depuis la racine, lancer `python3 tests/test_modbus.py`, `python3 tests/test_port.py`, `python3 tests/test_network.py`, `python3 tests/test_pulses.py` et `python3 tests/test_index_store.py`. Ces simulations utilisent des doublures du matériel et du réseau. Sur carte, couper puis rétablir séparément le point d’accès et le broker de test. Vérifier la reprise des 25 topics de mesure et des deux topics de version et la stabilité au repos pendant plusieurs cycles de ping.
 
 ## Comportement de la LED
 

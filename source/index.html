@@ -19,14 +19,84 @@ input[type=checkbox]{width:20px;height:20px;vertical-align:middle;accent-color:#
 input[type=color]{height:44px;padding:4px}form .pair{display:flex;gap:10px}.pair label{flex:1;min-width:0}
 form button:last-child{background:#38e2bf;color:#072129;font-weight:bold}
 #err{color:#ffb598}footer{text-align:center;padding:18px;color:#98b3c9;font-size:13px}
+body{max-width:none;padding:0}
+main{max-width:1520px;margin:auto;padding:16px 14px calc(88px + env(safe-area-inset-bottom))}
+nav{position:fixed;z-index:2;bottom:0;left:0;right:0;background:#0b1926;border-top:1px solid #284253;display:flex;padding-bottom:env(safe-area-inset-bottom)}
+nav a,nav button{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:4px;flex:1;background:none;border:0;text-decoration:none;color:#bcd0df;font:12px system-ui;min-height:62px;padding:4px;border-radius:8px}
+nav svg{width:21px;height:21px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+nav a:hover,nav button:hover,nav :focus-visible,.card:hover{background:#153143;color:#49e3c2}
+nav a:first-of-type{color:#49e3c2}
+nav h2,nav aside{display:none}
+#status{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;text-align:center;padding:12px 4px}
+#status span{font-size:11px;display:block;margin-bottom:4px}
+#status b{font-size:13px;font-weight:600}
+#status .warn{color:#ffb598}
+#status.offline{display:block;color:#ffb598}
+#pulses .line{overflow-wrap:anywhere}
+dialog{overflow:auto}dialog button{min-height:46px;overflow-wrap:anywhere}
+#settings button{display:block;width:100%;margin-top:12px}
+#settings button:last-child{color:#44e7c1}
+.line>*{min-width:0;overflow-wrap:anywhere}
+.card{display:flex;flex-direction:column;align-items:stretch}
+.card .line{width:100%}
+.card strong,.flow{overflow-wrap:anywhere}
+canvas{display:block;min-width:0}
+@media(max-width:599px){
+ dialog{width:100%;height:100%;height:100dvh;max-height:none;max-width:none;border:0;border-radius:0;margin:0;padding:20px 16px calc(18px + env(safe-area-inset-bottom))}
+ form .line{position:sticky;bottom:0;background:#102131}
+ input,select{font-size:16px;min-height:44px}
+ input[type=checkbox]{min-height:20px}
+}
+@media(max-width:359px){main{padding-inline:8px}#cards{gap:6px}nav a,nav button{font-size:11px}h2{font-size:17px}}
+@media(min-width:600px){
+ main{padding:24px 24px 100px}
+ #cards,#pulses{gap:16px}
+ #pulses{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));background:none;border:0;padding:0}
+ #pulses .line{border:1px solid #30495c;border-radius:14px;background:#102131;padding:16px;display:block}
+ #pulses b{display:block;margin-top:8px;font-size:21px}
+ #status span{display:inline;margin-right:8px;font-size:14px}
+ canvas{height:88px}nav a,nav button{flex-direction:row;gap:10px;font-size:14px}
+}
+@media(min-width:1024px){
+ body{padding-left:206px}
+ nav{top:0;bottom:0;right:auto;width:206px;flex-direction:column;border:0;border-right:1px solid #284253;padding:24px 14px;gap:6px;overflow-y:auto}
+ nav a,nav button{flex:none;justify-content:flex-start;min-height:48px;padding:12px}
+ nav h2{display:block;margin:6px 12px 24px;color:#44e7c1;font-size:18px}
+ nav aside{display:block;margin-top:auto;padding:12px;color:#abc3d5;font-size:13px;line-height:1.8}
+ main{padding:24px 30px}
+ #pulses{grid-template-columns:repeat(4,minmax(0,1fr))}
+ #cards .card{padding:18px 22px}
+ canvas{height:clamp(78px,11vh,140px)}
+ .card strong{font-size:19px}
+ .card .line{padding:7px 0}
+ #status{text-align:left;padding:14px 20px}
+}
+@media(min-width:1440px){
+ body{padding-left:242px}nav{width:242px;padding:30px 22px}
+ main{padding:32px 44px}#cards,#pulses{gap:24px}
+ .power{font-size:42px}#pulses b{font-size:25px}canvas{height:clamp(120px,15vh,190px)}
+}
 </style>
-<header><div><h1>Énergie</h1><small>ESP32 · JSY-MK-194G</small></div><b id="link">Connexion…</b></header>
+<body>
+<nav aria-label="Navigation principale">
+<h2>⚡ JSY · ESP32</h2>
+<a href="#home"><svg viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Vue générale</a>
+<a href="#meters"><svg viewBox="0 0 24 24"><path d="M2 16h6V6h8v10h6"/></svg>Compteurs</a>
+<a href="#status"><svg viewBox="0 0 24 24"><path d="M2 12h5l4-9 4 18 3-9h4"/></svg>Diagnostic</a>
+<button id="prefs"><svg viewBox="0 0 24 24"><path d="M4 7h5m5 0h6M4 17h9m5 0h2"/><circle cx="11" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>Réglages</button>
+<aside>JSY-MK-194G<br>Interface locale<br><b id="updated"></b></aside>
+</nav>
+<main id="home">
+<header><div><h1>Énergie</h1><small>ESP32 · JSY-MK-194G <small id="version"></small></small></div><b id="link">Connexion…</b></header>
 <div class="status" id="status">En attente du module</div>
 <h2>Mesures électriques <small id="freq"></small></h2>
 <div id="cards"></div>
-<h2>Compteurs <small>4 entrées</small></h2><div class="box" id="pulses"></div>
-<footer>Toucher une voie pour la personnaliser · Courbes sur 60 s</footer>
-<dialog id="edit"><form id="form">
+<h2 id="meters">Compteurs <small>4 entrées</small></h2><div class="box" id="pulses"></div>
+<footer>Sélectionner une voie pour la personnaliser · Courbes sur 60 s</footer>
+</main>
+<dialog id="settings" aria-label="Réglages des voies"><h2>Choisir une voie</h2>
+<button id="choose0" disabled>Voie 1</button><button id="choose1" disabled>Voie 2</button><button id="back">Fermer</button></dialog>
+<dialog id="edit" aria-labelledby="title"><form id="form">
 <h2 id="title"></h2>
 <label>Nom<input name="name" required maxlength="32"></label>
 <div class="pair"><label>Icône<select name="icon"><option>⚡</option><option>☀</option><option>⌂</option><option>♨</option><option>◉</option><option>↯</option></select></label>
@@ -52,22 +122,29 @@ function line(parent,name,value){
  const l=add(parent,'div','','line');add(l,'span',name);add(l,'b',value)
 }
 function graph(parent,i,v,color){
- const c=add(parent,'canvas','');c.width=440;c.height=100;
+ const c=add(parent,'canvas',''),scale=Math.min(window.devicePixelRatio||1,2);
+ const w=c.width=Math.round(c.clientWidth*scale),height=c.height=Math.round(c.clientHeight*scale);
  const now=Date.now(),h=historyData[i];if(v==null){h.length=0;return}
  h.push([now,v]);while(h.length&&now-h[0][0]>60000)h.shift();
  const vals=h.map(x=>x[1]),lo=Math.min(...vals),hi=Math.max(...vals);
- const g=c.getContext('2d');g.strokeStyle=color;g.lineWidth=4;g.beginPath();
- for(const [t,p] of h)g.lineTo(440-(now-t)*440/60000,hi===lo?50:94-88*(p-lo)/(hi-lo));g.stroke()
+ const g=c.getContext('2d');g.strokeStyle=color;g.lineWidth=2*scale;g.beginPath();
+ for(const [t,p] of h)g.lineTo(w*(1-(now-t)/60000),height*(hi===lo?0.5:0.94-0.88*(p-lo)/(hi-lo)));g.stroke()
 }
 function render(s){
  const d=s.data;rows=s.rows;
+ $('version').textContent=s.version?'· v'+s.version:'';
  $('link').textContent='● En ligne';$('link').style.color='#42e6bc';
- $('status').textContent='✓ Wi-Fi   ·   MQTT '+(s.mqtt?'✓':'hors ligne')+'   ·   JSY '+(d.frequency==null?'absent':'✓')+'   ·   '+s.storage.toUpperCase();
+ const status=$('status');status.className='status';status.textContent='';
+ for(const [label,value,ok] of [['Wi-Fi','Connecté',true],['MQTT',s.mqtt?'Connecté':'Absent',s.mqtt],['Modbus',d.frequency==null?'Absent':'Actif',d.frequency!=null],['Index',s.storage.toUpperCase(),true]]){
+  const block=add(status,'div','','');add(block,'span',label);add(block,'b',value,ok?'':'warn')
+ }
+ $('updated').textContent='Reçu à '+new Date().toLocaleTimeString('fr-FR');
  $('freq').textContent=fmt(d.frequency,2)+' Hz';
  rows.forEach((r,i)=>{
+ const choice=$('choose'+i);choice.disabled=false;choice.textContent=r.icon+' '+r.name;
  let card=$('card'+i);
  if(!card){card=add($('cards'),'button','','card');card.id='card'+i;card.onclick=()=>openEdit(i)}
- card.replaceChildren();card.style.setProperty('--ink',r.color);
+ card.textContent='';card.style.setProperty('--ink',r.color);
  add(card,'strong',r.icon+' '+r.name+' ✎');
  if(!r.enabled){add(card,'p','Désactivée');historyData[i]=[];return}
  const get=k=>d['ch'+(i+1)+'_'+k],p=get('power');
@@ -76,9 +153,12 @@ function render(s){
  for(const [n,k,u,precision] of [['Tension','voltage','V',1],['Courant','current','A',2],['FP','power_factor','',2],[r.positive,'energy_pos','kWh',3],[r.negative,'energy_neg','kWh',3]])
  line(card,n,fmt(get(k),precision)+' '+u)
  });
- $('pulses').replaceChildren();
+ $('pulses').textContent='';
  for(let i=1;i<=4;i++){const k='pulse/'+i+'/';line($('pulses'),'Compteur '+i,String(d[k+'total']??'—').replace('.',',')+' '+(d[k+'unit']||''))}
 }
+$('prefs').onclick=()=>$('settings').showModal();
+$('back').onclick=()=>$('settings').close();
+for(let i=0;i<2;i++)$('choose'+i).onclick=()=>{$('settings').close();openEdit(i)};
 function openEdit(i){
  index=i;draft=rows.map(r=>({...r}));$('title').textContent='Voie '+(i+1);
  for(const [k,v] of Object.entries(draft[i]))fields.namedItem(k)[typeof v==='boolean'?'checked':'value']=v;
@@ -96,8 +176,8 @@ formEl.onsubmit=async e=>{
  }catch(err){$('err').textContent=err.message}finally{busy=false}
 };
 async function refresh(){
- try{const res=await fetch('/state',{signal:AbortSignal.timeout(15000)});if(!res.ok)throw Error();render(await res.json())}
- catch{$('link').textContent='Hors ligne';$('link').style.color='#ffa889';$('status').textContent='Dernières valeurs reçues · données figées'}
+ try{const res=await fetch('/state',{signal:AbortSignal.timeout?.(15000)});if(!res.ok)throw Error();render(await res.json())}
+ catch{$('link').textContent='Hors ligne';$('link').style.color='#ffa889';$('status').className='status offline';$('status').textContent='Dernières valeurs reçues · données figées'}
 }
 async function tick(){if(!busy&&!document.hidden)await refresh();setTimeout(tick,1000)}tick()
-</script></html>
+</script></body></html>

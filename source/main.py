@@ -6,6 +6,41 @@ from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
+PROJECT_VERSION = "1.2.1"
+
+
+def git_blob(path):
+    # Même identifiant court que la passerelle Aldes, calculé sur la carte.
+    try:
+        import os
+        import hashlib
+        import binascii
+        digest = hashlib.sha1()
+        digest.update(("blob %d" % os.stat(path)[6]).encode() + bytes(1))
+        with open(path, "rb") as stream:
+            while True:
+                chunk = stream.read(512)
+                if not chunk:
+                    break
+                digest.update(chunk)
+        return binascii.hexlify(digest.digest())[:12].decode()
+    except Exception as error:
+        print("Empreinte main.py indisponible", error)
+        return "indisponible"
+
+
+MAIN_BLOB = git_blob(globals().get("__file__", "main.py"))
+
+
+def publish_version(client):
+    for suffix, value in (("version", PROJECT_VERSION), ("main_git_blob", MAIN_BLOB)):
+        try:
+            client.publish((MQTT_TOPIC_BASE + "/" + suffix).encode(),
+                           value.encode(), retain=True)
+        except Exception as error:
+            print("Publication impossible", suffix, error)
+
+
 if DEBUG:
     print("-----------------------------------------------------------")
     print("main.py - Starting...")
@@ -104,6 +139,7 @@ def supervise(wlan, modbus, counters=(), web=None):
             except Exception as error:
                 print("Connexion MQTT impossible", error)
             if client is not None:
+                publish_version(client)
                 last_values.clear()
                 last_ping = time.ticks_ms()
                 led_success_sequence()
@@ -179,7 +215,7 @@ def main():
     if WEB_PORT:
         from dashboard import Dashboard
         try:
-            web = Dashboard(WEB_PORT, WEB_EDIT_KEY, INDEX_STORAGE)
+            web = Dashboard(WEB_PORT, WEB_EDIT_KEY, INDEX_STORAGE, PROJECT_VERSION)
         except OSError as error:
             print("Serveur Web indisponible", error)
     supervise(wlan, modbus, counters, web)
