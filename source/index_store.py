@@ -1,5 +1,9 @@
 """Journal de quatre index. Deux emplacements fixes, sans écriture flash."""
 import struct
+import os
+
+MARKER = "pcnt-commissioned.flag"
+FULL = 15
 
 SLOT = 40  # signature, séquence, 4 entiers de 64 bits, CRC16
 EMPTY = bytes(SLOT * 2)
@@ -13,6 +17,7 @@ class RTCStorage:
     def read(self):
         image = self.rtc.memory()
         # Zone exclusivement réservée aux index. Une copie tronquée est invalide.
+        self.truncated = bool(image) and len(image) != len(EMPTY)
         return image if len(image) == len(EMPTY) else EMPTY
 
     def write_slot(self, number, record):
@@ -54,9 +59,22 @@ def crc(raw):
 
 
 def decode(record):
-    if len(record) != SLOT or record[:2] not in (b"P0", b"P1") or crc(record[:-2]) != record[-2:]:
+    if len(record) != SLOT or crc(record[:-2]) != record[-2:]:
         return None
-    return struct.unpack("<IQQQQ", record[2:-2]) + (record[:2] == b"P1",)
+    if record[:2] not in (b"P0", b"P1") and not (record[0] == 80 and 65 <= record[1] <= 78):
+        return None
+    mask = FULL if record[:2] == b"P1" else (0 if record[:2] == b"P0" else record[1]-64)
+    return struct.unpack("<IQQQQ", record[2:-2]) + (mask,)
+
+
+def marker_exists():
+    try:
+        os.stat(MARKER)
+        return True
+    except OSError as error:
+        if error.args[0] != 2:
+            raise
+        return False
 
 
 class Journal:
@@ -73,32 +91,73 @@ class Journal:
         if last is None:
             print("Aucun index local valide, attente MQTT")
             last = (0, 0, 0, 0, 0, False)
-        self.seq, self.saved, self.ready = last[0], last[1:5], last[5]
+        self.seq, self.saved, self.mask = last[0], last[1:5], int(last[5])
+        self.empty_since = None
+        damaged = not (a or b) and image not in (EMPTY, b"\xff"*len(EMPTY))
+        self.protected = bool(self.mask or damaged or getattr(backend, "truncated", False))
+        self.marked = False
         self.busy = False
 
-    def save(self, counts, ready=True):
-        if counts == self.saved and self.ready == ready:
+    @property
+    def ready(self):
+        return self.mask == FULL
+
+    def protect(self):
+        # Présence seule : même un fichier tronqué interdit le retour à zéro.
+        self.protected = True
+        self.empty_since = None
+        if not self.marked:
+            if not marker_exists():
+                with open(MARKER, "wb") as stream:
+                    stream.write(b"1")
+                if hasattr(os, "sync"):
+                    os.sync()
+            self.marked = True
+
+    def empty_scan(self, now):
+        if self.protected or marker_exists():
+            self.protected = True
+            return
+        if self.empty_since is None:
+            self.empty_since = now
+            return
+        import time
+        if time.ticks_diff(now, self.empty_since) >= 30000:
+            # Sauvegarder la base locale avant toute publication.
+            self.restore((0, 0, 0, 0))
+
+    def save(self, counts, mask=FULL):
+        if counts == self.saved and self.mask == mask:
             return
         seq = (self.seq + 1) & 0xffffffff
-        # P0 : impulsions depuis démarrage, jamais un index absolu.
-        raw = (b"P1" if ready else b"P0") + struct.pack("<IQQQQ", seq, *counts)
+        # P0 : deltas, P1 : quatre index absolus, PA..PN : masque partiel.
+        tag = b"P1" if mask == FULL else (b"P0" if not mask else bytes((80, 64+mask)))
+        raw = tag + struct.pack("<IQQQQ", seq, *counts)
         self.backend.write_slot(seq & 1, raw + crc(raw))
-        self.seq, self.saved, self.ready = seq, counts, ready
+        self.seq, self.saved, self.mask = seq, counts, mask
 
     def restore(self, counts):
         if self.ready:
             return
-        if len(counts) != 4 or any(type(v) is not int or v < 0 for v in counts):
-            raise ValueError("Quatre index bruts requis")
+        if len(counts) != 4 or any(v is not None and (type(v) is not int or v < 0) for v in counts):
+            raise ValueError("Index bruts attendus")
+        mask = self.mask
+        offsets = [0]*4
+        for i, value in enumerate(counts):
+            if value is not None and not mask & (1 << i):
+                mask |= 1 << i
+                offsets[i] = value
+        if mask == self.mask:
+            return
         self.busy = True
         try:
-            totals = tuple(c.count() + v for c, v in zip(self.counters, counts))
+            totals = tuple(c.count() + v for c, v in zip(self.counters, offsets))
             if any(v >= 1 << 64 for v in totals):
                 raise ValueError("Dépassement d'index")
-            self.save(totals)
-            # offset est indépendant de base, que l'IRQ de débordement modifie.
-            for c, value in zip(self.counters, counts):
-                c.offset = value
+            self.save(totals, mask)
+            for c, value in zip(self.counters, offsets):
+                c.offset += value
+            self.protected = True
         finally:
             self.busy = False
         self.checkpoint()
@@ -109,7 +168,7 @@ class Journal:
             return
         self.busy = True
         try:
-            self.save(tuple(c.count() for c in self.counters), self.ready)
+            self.save(tuple(c.count() for c in self.counters), self.mask)
         except OSError as error:
             print("Sauvegarde des index à réessayer", error)
         finally:
@@ -138,8 +197,8 @@ def startup_journal(kind, address):
     except OSError:
         print("FRAM inaccessible, utilisation de la RTC")
         return Journal(storage("rtc", address))
-    if not fram.ready and not any(fram.saved):
+    if not fram.mask and not any(fram.saved):
         rtc = Journal(storage("rtc", address))
-        if rtc.ready or any(rtc.saved):
-            fram.save(rtc.saved, rtc.ready)
+        if rtc.mask or any(rtc.saved):
+            fram.save(rtc.saved, rtc.mask)
     return fram

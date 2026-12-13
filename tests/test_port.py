@@ -5,6 +5,10 @@ import sys
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, "source")
+import index_store
+import tempfile
+_marker_dir = tempfile.TemporaryDirectory()
+index_store.MARKER = _marker_dir.name + "/test.flag"
 import config
 
 config.DEBUG = False
@@ -81,7 +85,7 @@ import hashlib
 with open("source/main.py", "rb") as source:
     main_bytes = source.read()
 expected = hashlib.sha1(b"blob %d\0" % len(main_bytes) + main_bytes).hexdigest()[:12]
-assert messages[:2] == [(b"JSY-MK-194G/version", b"1.2.3"),
+assert messages[:2] == [(b"JSY-MK-194G/version", b"1.2.4"),
                         (b"JSY-MK-194G/main_git_blob", expected.encode())]
 assert all(call.kwargs == {"retain": True} for call in client.publish.call_args_list)
 messages = [item for item in messages[2:] if not item[0].endswith(b"/status")]

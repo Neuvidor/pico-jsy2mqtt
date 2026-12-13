@@ -19,61 +19,101 @@ def read_exact(sock, size):
     return part
 
 
-def read_counts(sock, prefix):
-    # Le callback standard umqtt.simple ne fournit pas le bit RETAIN.
-    topics = [(prefix + "/pulse/%d/count" % i).encode() for i in range(1, 5)]
-    body = b"\x00\x01" + b"".join([struct.pack(">H", len(t)) + t + b"\0" for t in topics])
+def subscribe(sock, pid, topics):
+    filters = [struct.pack(">H", len(t)) + t + b"\0" for t in topics]
+    body = struct.pack(">H", pid) + b"".join(filters)
     packet = b"\x82" + encode_length(len(body)) + body
-    sock.settimeout(1)
     if sock.write(packet) != len(packet):
         raise OSError("Souscription MQTT incomplète")
-    start = time.ticks_ms()
-    values = {}
-    ack = False
-    # Le broker peut envoyer des PUBLISH avant le SUBACK.
-    for _ in range(12):
-        if time.ticks_diff(time.ticks_ms(), start) >= 3000:
+
+
+def packet(sock, limit):
+    op = read_exact(sock, 1)[0]
+    size = 0
+    for shift in (0, 7, 14, 21):
+        byte = read_exact(sock, 1)[0]
+        size |= (byte & 127) << shift
+        if byte < 128:
             break
-        op = read_exact(sock, 1)[0]
-        size = 0
-        for shift in (0, 7, 14, 21):
-            byte = read_exact(sock, 1)[0]
-            size |= (byte & 127) << shift
-            if byte < 128:
-                break
-        else:
-            raise ValueError("Longueur MQTT invalide")
-        if not 2 <= size <= max(len(topics[0])+22, 6):
-            raise ValueError("Taille de réponse invalide")
-        message = read_exact(sock, size)
+    else:
+        raise ValueError("Longueur MQTT invalide")
+    if size > limit:
+        raise ValueError("Réponse trop longue")
+    return op, read_exact(sock, size) if size else b""
+
+
+def read_counts(sock, prefix, journal, version):
+    # Le callback standard umqtt.simple ne fournit pas le bit RETAIN.
+    topics = [(prefix + "/pulse/%d/count" % i).encode() for i in range(1, 5)]
+    probe = (prefix + "/version").encode()
+    sock.settimeout(2)
+    subscribe(sock, 1, topics)
+    start = time.ticks_ms()
+    values = [None]*4
+    seen = set()
+    ack = probe_ack = verified = ping = False
+    for _ in range(20):
+        if time.ticks_diff(time.ticks_ms(), start) >= 5000:
+            break
+        op, message = packet(sock, len(topics[0])+128)
         if op == 0x90:
-            if message != b"\x00\x01\x00\x00\x00\x00":
-                raise ValueError("Souscription refusée")
-            ack = True
-        elif op == 0x31:  # QoS 0 et RETAIN obligatoire
+            if not ack and message == b"\0\1\0\0\0\0":
+                ack = True
+                if len(seen) < 4:
+                    subscribe(sock, 2, [probe])
+            elif ack and not probe_ack and message == b"\0\2\0":
+                probe_ack = True
+            else:
+                raise ValueError("Souscription refusée ou inattendue")
+        elif op in (0x30, 0x31):
+            if len(message) < 2:
+                raise ValueError("Publication tronquée")
             n = struct.unpack(">H", message[:2])[0]
-            topic = message[2:2+n]
-            number = message[2+n:]
-            if topic not in topics or not 1 <= len(number) <= 20 or not all(48 <= b <= 57 for b in number):
-                raise ValueError("Index MQTT invalide")
-            value = int(number.decode())
-            if value >= 1 << 64 or topic in values:
-                raise ValueError("Index hors plage ou dupliqué")
-            values[topic] = value
-        elif op != 0x30:
+            topic, payload = message[2:2+n], message[2+n:]
+            if topic == probe and ack:
+                verified = op == 0x31 and payload == version.encode()
+                if not verified:
+                    raise ValueError("Version retenue non confirmée")
+            elif topic in topics:
+                # Toute trace d'un ancien compteur interdit l'initialisation.
+                journal.protect()
+                i = topics.index(topic)
+                if i in seen:
+                    values[i] = None
+                elif (op == 0x31 and 1 <= len(payload) <= 20
+                      and all(48 <= b <= 57 for b in payload)):
+                    value = int(payload.decode())
+                    if value < 1 << 64:
+                        values[i] = value
+                seen.add(i)
+            else:
+                raise ValueError("Topic inattendu")
+        elif op == 0xd0 and not message and ping:
+            return tuple(values)
+        else:
             raise ValueError("Paquet MQTT inattendu")
-        if ack and len(values) == 4:
-            return tuple(values[t] for t in topics)
-    raise OSError("Index MQTT incomplets")
+        if ack and len(seen) == 4:
+            return tuple(values)
+        if probe_ack and verified and not ping:
+            if sock.write(b"\xc0\0") != 2:
+                raise OSError("PINGREQ incomplet")
+            ping = True
+    raise OSError("Contrôle MQTT incomplet")
 
 
-def recover(reader, prefix, journal):
+def recover(reader, prefix, journal, version):
     try:
         reader.connect(clean_session=True, timeout=3)
-        counts = read_counts(reader.sock, prefix)
-        journal.restore(counts)
-        print("Index restaurés depuis MQTT", journal.saved)
+        counts = read_counts(reader.sock, prefix, journal, version)
+        if any(value is not None for value in counts):
+            journal.restore(counts)
+        elif not journal.protected:
+            journal.empty_scan(time.ticks_ms())
+        if journal.protected:
+            journal.protect()
+        print("Index absolus, masque", journal.mask)
     except Exception as error:
+        journal.empty_since = None
         print("Restauration différée", error)
     finally:
         sock = getattr(reader, "sock", None)

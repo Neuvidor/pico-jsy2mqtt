@@ -6,7 +6,7 @@ from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
-PROJECT_VERSION = "1.2.3"
+PROJECT_VERSION = "1.2.4"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 
@@ -168,8 +168,8 @@ def check_ping(client):
 
 
 def snapshot_counters(data, counters, journal):
-    if journal is None or journal.ready:
-        for counter in counters:
+    for i, counter in enumerate(counters):
+        if journal is None or journal.mask & (1 << i):
             counter.snapshot(data)
 
 
@@ -196,6 +196,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
             except Exception as error:
                 print("Connexion MQTT impossible", error)
             if client is not None:
+                if journal is not None:
+                    journal.empty_since = None
                 publish_version(client)
                 last_values.clear()
                 last_ping = time.ticks_ms()
@@ -212,7 +214,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                 if last_attempt is None or time.ticks_diff(started, last_attempt) >= 30000:
                     from restore import recover
                     last_attempt = started
-                    recover(mqtt_client("-restore"), MQTT_TOPIC_BASE, journal)
+                    recover(mqtt_client("-restore"), MQTT_TOPIC_BASE, journal, PROJECT_VERSION)
             data = modbus.read_data() or {}
             valid = bool(data)
             snapshot_counters(data, counters, journal)
@@ -233,6 +235,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                     for key in list(last_values):
                         if key == "frequency" or (key.startswith("ch") and len(key) > 4):
                             del last_values[key]
+                if journal is not None and journal.protected and not journal.marked:
+                    journal.protect()
                 publish_batch(client, data, active, last_values)
                 if valid and not js_online:
                     retained(client, "modbus/status", b"online")
@@ -279,6 +283,11 @@ def main():
     journal = startup_journal(INDEX_STORAGE, FRAM_ADDRESS)
     counters = build_inputs(PULSE_INPUTS, (TX_PIN, RX_PIN, LED_PIN, 21, 22))
     journal.attach(counters)
+    if journal.protected:
+        try:
+            journal.protect()
+        except OSError as error:
+            print("Marqueur Flash à réessayer", error)
     wlan = network.WLAN(network.STA_IF)
     wlan.active(True)
     uart = UART(UART_ID, baudrate=9600, bits=8, parity=None, stop=1,

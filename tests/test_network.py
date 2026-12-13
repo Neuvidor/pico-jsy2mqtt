@@ -5,6 +5,10 @@ import sys
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, "source")
+import index_store
+import tempfile
+_marker_dir = tempfile.TemporaryDirectory()
+index_store.MARKER = _marker_dir.name + "/test.flag"
 machine = Mock()
 mqtt = Mock()
 modules = {"machine": machine, "network": Mock(), "umqtt.simple": mqtt,
@@ -41,7 +45,7 @@ wlan = scenario([sample, sample, Done()], [first, second],
                 [True, False, False, True, True, True])
 wlan.connect.assert_called_once()
 for connection in (first, second):
-    connection.publish.assert_any_call(b"JSY-MK-194G/version", b"1.2.3", retain=True)
+    connection.publish.assert_any_call(b"JSY-MK-194G/version", b"1.2.4", retain=True)
     connection.publish.assert_any_call(b"JSY-MK-194G/main_git_blob", app["MAIN_BLOB"].encode(), retain=True)
 first.sock.close.assert_called_once()
 assert first.publish.call_count == second.publish.call_count == 17
@@ -158,3 +162,28 @@ for client in (first, second):
     assert payloads("pulse/3/count") == [b"1252"]
     assert payloads("pulse/3/total") == [b"313.00"]
 print("OK - aucun zéro provisoire, reprise après 30 s, aucune double addition")
+
+# Mise en service complète avec un broker vide, sans initialisation manuelle.
+from test_commission import empty
+import os
+import restore
+os.remove(index_store.MARKER)
+journal = boot(Memory())
+client = Mock()
+client.sock.read.return_value = b"\xd0\x00"
+mqtt.MQTTClient.side_effect = [client, reader(empty), reader(empty)]
+bus = Mock()
+bus.read_data.side_effect = [None, None, Done()]
+wlan = Mock()
+wlan.isconnected.return_value = True
+restore.time.ticks_ms.side_effect = [0,0,0,0,0,0,30001,30001,30001,30001,30001,30001]
+with patch("time.ticks_diff", lambda a,b: a-b, create=True):
+    try:
+        run(wlan, bus, journal.counters, None, journal)
+    except Done:
+        pass
+assert payloads("pulse/status") == [b"offline", b"online"]
+for i in range(1,5):
+    assert payloads("pulse/%d/count" % i) == [b"0"]
+assert os.path.exists(index_store.MARKER)
+print("OK - quatre topics count créés une seule fois en retained")

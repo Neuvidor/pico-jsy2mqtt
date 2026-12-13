@@ -16,11 +16,12 @@ class RTC:
 class Counter:
     def __init__(self):
         self.base = 0
+        self.offset = 0
         self.edge = "falling"
         self.pin = Mock()
 
     def count(self):
-        return self.base
+        return self.base + self.offset
 
 class Bus:
     def __init__(self):

@@ -4,6 +4,10 @@ import struct
 import sys
 from unittest.mock import Mock, patch
 sys.path.insert(0, "source")
+import index_store
+import tempfile
+_marker_dir = tempfile.TemporaryDirectory()
+index_store.MARKER = _marker_dir.name + "/test.flag"
 import restore
 from index_store import Journal, EMPTY, startup_journal
 from pulses import PulseInput
@@ -64,14 +68,14 @@ def test_recovery():
                 partial + frame(3, "1.5"), partial + frame(3, 1 << 64),
                 complete.replace(ACK, ACK[:-1]+b"\x80"), partial + frame(4, 3)]:
         client = reader(bad)
-        restore.recover(client, "JSY-MK-194G", j)
+        restore.recover(client, "JSY-MK-194G", j, "1.2.4")
         client.sock.close.assert_called_once()
         assert not j.ready and j.counters[2].count() == 2
     client = reader(complete)
-    restore.recover(client, "JSY-MK-194G", j)
-    request = client.sock.write.call_args.args[0]
+    restore.recover(client, "JSY-MK-194G", j, "1.2.4")
+    request = client.sock.write.call_args_list[0].args[0]
     assert request.startswith(b"\x82") and request.count(b"/count") == 4 and b"total" not in request
-    assert j.ready and j.saved == (21, 45, 1252, 0)
+    assert j.ready and j.saved == (21, 45, 1252, 0), j.saved
     j.restore((21, 45, 1250, 0))
     data = {}
     j.counters[2].snapshot(data)
@@ -85,7 +89,7 @@ def test_recovery():
     with patch("index_store.storage", return_value=memory) as store:
         assert startup_journal("fram", 80).saved == j.saved
         store.assert_called_once()
-    print("OK - index bruts, trames MQTT retenues, reprise partielle refusée, deltas, FRAM et RTC")
+    print("OK - index bruts, trames MQTT retenues, voies manquantes protégées, deltas, FRAM et RTC")
 
 if __name__ == "__main__":
     test_recovery()
