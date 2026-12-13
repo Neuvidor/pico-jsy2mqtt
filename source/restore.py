@@ -69,7 +69,7 @@ def read_counts(sock, prefix, journal, version):
     # Le callback standard umqtt.simple ne fournit pas le bit RETAIN.
     topics = [(prefix + "/pulse/%d/count" % i).encode() for i in range(1, 5)]
     revisions = [(prefix + "/pulse/%d/revision" % i).encode() for i in range(1, 5)]
-    probe = (prefix + "/version").encode()
+    probe = (prefix + "/system/version").encode()
     sock.settimeout(2)
     filters = topics + revisions
     requested = [t for t in filters if t not in journal.skip]

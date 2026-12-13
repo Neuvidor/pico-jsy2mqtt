@@ -45,17 +45,17 @@ wlan = scenario([sample, sample, Done()], [first, second],
                 [True, False, False, True, True, True])
 wlan.connect.assert_called_once()
 for connection in (first, second):
-    connection.publish.assert_any_call(b"JSY-MK-194G/version", b"1.4.0", retain=True)
-    connection.publish.assert_any_call(b"JSY-MK-194G/main_git_blob", app["MAIN_BLOB"].encode(), retain=True)
+    connection.publish.assert_any_call(b"JSY-MK-194G/system/version", b"1.5.0", retain=True)
+    connection.publish.assert_any_call(b"JSY-MK-194G/system/git_blob", app["MAIN_BLOB"].encode(), retain=True)
 first.sock.close.assert_called_once()
-assert first.publish.call_count == second.publish.call_count == 17
+assert first.publish.call_count == second.publish.call_count == 19
 machine.reset.assert_not_called()
 
 first, second = Mock(), Mock()
 first.publish.side_effect = [None, None, None, OSError()]
 scenario([sample, sample, Done()], [first, second])
 first.sock.close.assert_called_once()
-assert second.publish.call_count == 17
+assert second.publish.call_count == 19
 machine.reset.assert_not_called()
 
 clock.ticks_diff.return_value = 30000
@@ -66,7 +66,7 @@ for reply in (b"", b"bad", OSError("timeout")):
     scenario([sample, sample, Done()], [first, second])
     first.ping.assert_called_once()
     first.sock.close.assert_called_once()
-    assert second.publish.call_count == 17
+    assert second.publish.call_count == 19
     machine.reset.assert_not_called()
 
 clients = [Mock() for _ in range(5)]
@@ -95,24 +95,24 @@ print("OK - reprise réseau avec index, même sans JSY")
 
 metadata_error = Mock()
 clock.ticks_diff.return_value = 0
-metadata_error.publish.side_effect = [OSError(), None, None, None, None]
+metadata_error.publish.side_effect = [OSError(), None, None, None, None, None, None]
 scenario([{"frequency": 50}, Done()], [metadata_error])
-metadata_error.publish.assert_any_call(b"JSY-MK-194G/frequency", b"50", retain=True)
+metadata_error.publish.assert_any_call(b"JSY-MK-194G/electricity/frequency", b"50", retain=True)
 print("OK - reconnexion, version MQTT retenue et échec de publication simulé")
 
 client = wire(Mock())
 stable = {"ch1_power": 42, "ch2_power": -4, "frequency": 50}
 scenario([stable, stable, None, stable, None, None, None, None, stable, Done()], [client], counters=[pulse])
-client.set_last_will.assert_called_once_with(b"JSY-MK-194G/status", b"offline", retain=True)
+client.set_last_will.assert_called_once_with(b"JSY-MK-194G/system/status", b"offline", retain=True)
 assert client.method_calls[0][0] == "set_last_will"
 def payloads(key):
     return [c.args[1] for c in client.publish.call_args_list
             if c.args[0] == ("JSY-MK-194G/"+key).encode()]
-assert payloads("status") == [b"online"]
-assert payloads("modbus/status") == [b"online", b"offline", b"online"]
+assert payloads("system/status") == [b"online"]
+assert payloads("electricity/status") == [b"online", b"offline", b"online"]
 assert payloads("pulse/1/count") == [b"42"]
-assert payloads("ch1_power") == [b"42", b"42"]
-assert payloads("frequency") == [b"50", b"50"]
+assert payloads("electricity/1/power") == [b"42", b"42"]
+assert payloads("electricity/frequency") == [b"50", b"50"]
 assert all(c.kwargs.get("retain") for c in client.publish.call_args_list)
 assert not any(c.args == (50,) for c in clock.sleep_ms.call_args_list)
 import channels
@@ -122,8 +122,8 @@ client = Mock()
 cache = {}
 for _ in range(2):
     app["publish_batch"](client, {"ch2_power": 2}, rows, cache)
-assert payloads("ch1_power") == [b""]
-assert payloads("ch2_power") == [b"2"]
+assert payloads("electricity/1/power") == [b""]
+assert payloads("electricity/2/power") == [b"2"]
 assert client.publish.call_count == 7
 app["MQTT_MIN_STEPS"]["voltage"] = 3
 assert not app["changed"]("ch1_voltage", 229.2, 229.0)
@@ -159,7 +159,7 @@ except Done:
 client = first
 assert payloads("pulse/status") == [b"offline", b"online"]
 assert payloads("pulse/3/status") == [b"offline", b"online"]
-assert payloads("frequency") == [b"50"]
+assert payloads("electricity/frequency") == [b"50"]
 for client in (first, second):
     assert payloads("pulse/3/count") == [b"1252"]
     assert payloads("pulse/3/total") == [b"313.00"]
@@ -225,3 +225,36 @@ assert payloads("pulse/3/status") == [b"offline"]
 assert not payloads("pulse/3/count") and payloads("pulse/1/count") == [b"21"]
 assert payloads("pulse/1/revision")[0].startswith(b"1:21:")
 print("OK - QoS 1, PUBACK invalides, révisions et disponibilités indépendantes")
+
+# Les métadonnées ont leur propre cache ; une seule publication au changement.
+import meters
+client = Mock()
+wlan = Mock()
+wlan.ifconfig.return_value = ("192.168.1.50", "", "", "")
+wlan.config.return_value = bytes.fromhex("001122334455")
+wlan.status.return_value = -62
+rows = channels.defaults()
+meter_rows = meters.defaults()
+cache = {}
+app["publish_metadata"](client, wlan, rows, meter_rows, cache, True)
+assert client.publish.call_count == 13
+assert payloads("system/ip") == [b"192.168.1.50"]
+assert payloads("system/mac") == [b"00:11:22:33:44:55"]
+assert payloads("system/wifi_rssi") == [b"-62"]
+assert payloads("pulse/1/factor") == [meter_rows[0]["weight"].encode()]
+app["publish_metadata"](client, wlan, rows, meter_rows, cache, True)
+assert client.publish.call_count == 13
+meter_rows[2]["name"] = "Eau jardin"
+meter_rows[2]["weight"] = "0.25"
+app["publish_metadata"](client, wlan, rows, meter_rows, cache)
+assert client.publish.call_count == 15
+assert payloads("pulse/3/name")[-1] == b"Eau jardin"
+assert payloads("pulse/3/factor")[-1] == b"0.25"
+wlan.status.return_value = -63
+app["publish_metadata"](client, wlan, rows, meter_rows, cache, True)
+assert client.publish.call_count == 16
+assert payloads("system/wifi_rssi") == [b"-62", b"-63"]
+assert all(c.kwargs.get("retain") for c in client.publish.call_args_list)
+assert app["mqtt_suffix"]("pulse/3/revision") == "pulse/3/revision"
+assert app["mqtt_suffix"]("pulse/3/count") == "pulse/3/count"
+print("OK - métadonnées distinctes, déduplication et arborescence V1.5")

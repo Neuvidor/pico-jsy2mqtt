@@ -27,6 +27,9 @@ def rtc_memory(value=None):
     return rtc[0]
 machine.RTC.return_value.memory.side_effect = rtc_memory
 wifi = Mock()
+wifi.WLAN.return_value.ifconfig.return_value = ("192.168.1.50", "", "", "")
+wifi.WLAN.return_value.config.return_value = bytes.fromhex("001122334455")
+wifi.WLAN.return_value.status.return_value = -62
 wifi.WLAN.return_value.isconnected.side_effect = iter([False, False] + [True] * 30)
 mqtt = Mock()
 from test_restore import reader, wire
@@ -88,19 +91,24 @@ wifi.WLAN.return_value.connect.assert_called_once()
 client.connect.assert_called_once()
 assert mqtt.MQTTClient.call_count == 2
 messages = [call.args for call in client.publish.call_args_list]
-assert len(dict(messages)) == 38
+assert len(dict(messages)) == 51
+expected_topics = {"system/"+k for k in ("status", "version", "git_blob", "ip", "mac", "wifi_rssi")}
+expected_topics |= {"electricity/status", "electricity/frequency", "pulse/status"}
+expected_topics |= {"electricity/%d/%s" % (i,k) for i in (1,2) for k in ("voltage","current","power","power_factor","energy_pos","energy_neg","name")}
+expected_topics |= {"pulse/%d/%s" % (i,k) for i in range(1,5) for k in ("status","count","total","unit","revision","name","factor")}
+assert set(dict(messages)) == {("JSY-MK-194G/"+k).encode() for k in expected_topics}
 import hashlib
 with open("source/app.py", "rb") as source:
     main_bytes = source.read()
 expected = hashlib.sha1(b"blob %d\0" % len(main_bytes) + main_bytes).hexdigest()[:12]
-assert messages[:2] == [(b"JSY-MK-194G/version", b"1.4.0"),
-                        (b"JSY-MK-194G/main_git_blob", expected.encode())]
+assert messages[:2] == [(b"JSY-MK-194G/system/version", b"1.5.0"),
+                        (b"JSY-MK-194G/system/git_blob", expected.encode())]
 assert all(call.kwargs.get("retain") for call in client.publish.call_args_list)
 messages = [item for item in messages[2:] if not item[0].endswith(b"/status")]
 assert dict(messages)[b"JSY-MK-194G/pulse/4/count"] == b"0"
-messages = [item for item in messages if b"/pulse/" not in item[0]]
+messages = [item for item in messages if b"/pulse/" not in item[0] and b"/system/" not in item[0] and not item[0].endswith(b"/name")]
 assert len(messages) == 14 and len(dict(messages[:13])) == 13
-assert dict(messages[:13])[b"JSY-MK-194G/ch1_power"] == b"-230"
-assert dict(messages)[b"JSY-MK-194G/ch2_power"] == b"460"
-assert messages[-1] == (b"JSY-MK-194G/ch1_power", b"-220")
+assert dict(messages[:13])[b"JSY-MK-194G/electricity/1/power"] == b"-230"
+assert dict(messages)[b"JSY-MK-194G/electricity/2/power"] == b"460"
+assert messages[-1] == (b"JSY-MK-194G/electricity/1/power", b"-220")
 print("OK - UART2, scan, Wi-Fi, MQTT, 13 mesures, signe et déduplication")

@@ -6,7 +6,7 @@ from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
-PROJECT_VERSION = "1.4.0"
+PROJECT_VERSION = "1.5.0"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 
@@ -34,10 +34,31 @@ def git_blob(path):
 MAIN_BLOB = git_blob(globals().get("__file__", "app.py"))
 
 
+def mqtt_suffix(key):
+    """Traduction unique des clés internes en chemins publics MQTT V1.5."""
+    if key == "status":
+        return "system/status"
+    if key == "version":
+        return "system/version"
+    if key == "main_git_blob":
+        return "system/git_blob"
+    if key == "modbus/status":
+        return "electricity/status"
+    if key == "frequency":
+        return "electricity/frequency"
+    if key.startswith("ch1_") or key.startswith("ch2_"):
+        return "electricity/" + key[2] + "/" + key[4:]
+    return key
+
+
+def mqtt_topic(key):
+    return (MQTT_TOPIC_BASE + "/" + mqtt_suffix(key)).encode()
+
+
 def publish_version(client):
     for suffix, value in (("version", PROJECT_VERSION), ("main_git_blob", MAIN_BLOB)):
         try:
-            client.publish((MQTT_TOPIC_BASE + "/" + suffix).encode(),
+            client.publish(mqtt_topic(suffix),
                            value.encode(), retain=True)
         except Exception as error:
             print("Publication impossible", suffix, error)
@@ -67,7 +88,7 @@ def confirmed(client, key, payload):
     """Un seul PUBLISH QoS 1 en vol, délai de socket conservé pendant PUBACK."""
     import struct
     from restore import encode_length, read_exact
-    topic = (MQTT_TOPIC_BASE + "/" + key).encode()
+    topic = mqtt_topic(key)
     client.pid = client.pid % 65535 + 1
     pid = struct.pack(">H", client.pid)
     body = struct.pack(">H", len(topic)) + topic + pid + payload
@@ -79,7 +100,43 @@ def confirmed(client, key, payload):
 
 
 def retained(client, key, payload):
-    client.publish((MQTT_TOPIC_BASE + "/" + key).encode(), payload, retain=True)
+    client.publish(mqtt_topic(key), payload, retain=True)
+
+
+def publish_metadata(client, wlan, rows, meter_rows, cache, network_refresh=False):
+    """Métadonnées retained, distinctes du cache des mesures et des index."""
+    values = {}
+    if network_refresh:
+        # Ces informations ne doivent jamais bloquer les mesures si le pilote
+        # Wi-Fi ne sait pas les retourner.
+        try:
+            ip = wlan.ifconfig()[0]
+            if isinstance(ip, str) and ip:
+                values["system/ip"] = ip
+        except Exception:
+            pass
+        try:
+            mac = wlan.config("mac")
+            if isinstance(mac, (bytes, bytearray)) and len(mac) == 6:
+                values["system/mac"] = ":".join("%02x" % b for b in mac)
+        except Exception:
+            pass
+        try:
+            rssi = wlan.status("rssi")
+            if type(rssi) is int:
+                values["system/wifi_rssi"] = rssi
+        except Exception:
+            pass
+    for i, row in enumerate(rows):
+        values["electricity/%d/name" % (i+1)] = row["name"]
+    for i, row in enumerate(meter_rows or ()):
+        prefix = "pulse/%d/" % (i+1)
+        values[prefix + "name"] = row["name"]
+        values[prefix + "factor"] = row["weight"]
+    for key, value in values.items():
+        if key not in cache or cache[key] != value:
+            retained(client, key, str(value).encode())
+            cache[key] = value
 
 
 SCALES = {"voltage": 10, "current": 100, "power": 1, "energy_pos": 1000,
@@ -178,7 +235,7 @@ def mqtt_client(suffix=""):
 def connect_mqtt():
     client = mqtt_client()
     try:
-        client.set_last_will((MQTT_TOPIC_BASE + "/status").encode(), b"offline", retain=True)
+        client.set_last_will(mqtt_topic("status"), b"offline", retain=True)
         client.connect(timeout=MQTT_TIMEOUT_S)
     except Exception:
         close_client(client)
@@ -209,6 +266,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
     client = None
     failures = 0
     last_values = {}
+    metadata_cache = {}
     while True:
         ota_boot.deadline()
         if not wlan.isconnected():
@@ -233,6 +291,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                     journal.empty_since = None
                 publish_version(client)
                 last_values.clear()
+                metadata_cache.clear()
                 last_ping = time.ticks_ms()
                 js_online = None
                 misses = 0
@@ -259,9 +318,11 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
             if active_meters is not None:
                 data = meters.apply(data, active_meters)
             try:
+                refresh_network = announce
                 if time.ticks_diff(time.ticks_ms(), last_ping) >= MQTT_PING_S * 1000:
                     check_ping(client)
                     last_ping = time.ticks_ms()
+                    refresh_network = True
                     failures = 0
                 misses = 0 if valid else min(3, misses + 1)
                 if not valid and (js_online is None or (js_online and misses == 3)):
@@ -274,6 +335,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                 if journal is not None and journal.protected and not journal.marked:
                     journal.protect()
                 publish_batch(client, data, active, last_values, journal)
+                publish_metadata(client, wlan, active, active_meters, metadata_cache, refresh_network)
                 if valid and not js_online:
                     retained(client, "modbus/status", b"online")
                     js_online = True

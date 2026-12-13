@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.4.0 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.5.0 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -85,6 +85,50 @@ Installer les filtres près de l'ESP32, utiliser une paire torsadée par contact
 Ces variantes sont des propositions calculées, non qualifiées sur le matériel réel. La durée minimale des impulsions et les caractéristiques exactes des condensateurs doivent être vérifiées. Aucune modification du firmware nécessaire pour les trois variantes passives.
 
 Ancien montage 10 kΩ / 1 kΩ / 4,7 µF, conservé pour référence : [PDF](docs/cablage/Antirebond-GIOANOLA.pdf) · [PNG](docs/cablage/Antirebond-GIOANOLA.png). Ces dessins ne représentent pas les nouvelles variantes.
+
+## V1.5.0 · Arborescence MQTT et métadonnées
+
+Le préfixe `MQTT_TOPIC_BASE` (par défaut `JSY-MK-194G`) reste inchangé et configurable. Jusqu'à 51 topics retained, contre 38 en V1.4.0. Les clés internes du pilote JSY, les réglages Web, les GPIO et les données de restauration ne changent pas.
+
+```text
+JSY-MK-194G/
+  system/
+    status, version, git_blob, ip, mac, wifi_rssi
+  electricity/
+    status, frequency
+    1/ voltage, current, power, power_factor, energy_pos, energy_neg, name
+    2/ voltage, current, power, power_factor, energy_pos, energy_neg, name
+  pulse/
+    status
+    1/ status, count, total, unit, revision, name, factor
+    2/ (identique)
+    3/ (identique)
+    4/ (identique)
+```
+
+| Ancien suffixe | Nouveau suffixe |
+|---|---|
+| status | system/status |
+| version | system/version |
+| main_git_blob | system/git_blob |
+| modbus/status | electricity/status |
+| frequency | electricity/frequency |
+| ch1_* et ch2_* | electricity/1/* et electricity/2/* |
+| pulse/* | inchangé |
+
+Les mesures gardent leurs unités, valeurs, seuils et règles de déduplication. Les trois topics index `count`, `revision`, `total` conservent le QoS 1, l'ordre de publication et le retained ; les autres restent en QoS 0 retained. Les noms et les facteurs sont lus dans les réglages Web ou locaux, même si la voie est masquée ; ils sont publiés à la connexion puis uniquement sur changement. Les métadonnées Wi-Fi sont lues à la connexion et lors du ping existant (RSSI en dBm, IP et MAC texte), uniquement si le pilote les fournit et si la valeur a changé. Pas de nouveau timer. Le Last Will devient `system/status`. La sonde de restauration utilise `system/version`.
+
+### Migration depuis V1.4.0 et retour arrière
+
+1. Relever les quatre index bruts et vérifier leurs retained count/revision. Conserver config.py, channels.json, meters.json, le marqueur et le journal. Ne pas changer le préfixe ni effacer la Flash. Arrêter les écoulements pendant le redémarrage.
+2. Mettre à jour par OTA (ou transférer ensemble app.py et restore.py depuis V1.4.0). Autoriser le client -restore à lire system/version et les huit topics pulse existants. Autoriser les nouvelles branches au client principal.
+3. Adapter les consommateurs avant remise en service. Home Assistant : disponibilité électrique = system/status ET electricity/status ; disponibilité d'un compteur = system/status ET pulse/N/status. Garder les identifiants des entités existantes et leurs unités pour préserver l'historique.
+4. Contrôler les quatre index, la fréquence, les deux voies, la disponibilité et les métadonnées dans MQTT Explorer. Les anciens retained ne sont pas supprimés automatiquement (compatibilité du retour arrière). Ils peuvent afficher des données périmées, y compris un ancien status online ; ne plus les utiliser dès la migration.
+5. Après validation, supprimer individuellement les 17 anciens retained (status, version, main_git_blob, modbus/status, frequency et les six ch1_* et six ch2_*). Publier un payload vide avec retain sur chacun. **Ne jamais effacer pulse/#, ni tout le préfixe.** En cas de retour V1.4.0, les anciens chemins seront republiés ; adapter de nouveau les consommateurs et ne pas utiliser les retained V1.5 devenus obsolètes.
+
+Les sections historiques ci-dessous décrivent les chemins des versions concernées, pas ceux de V1.5.0.
+
+Tests hors carte : `python3 tests/test_port.py`, `python3 tests/test_network.py`, `python3 tests/test_commission.py`, `python3 tests/test_restore.py`, `python3 tests/test_regression.py`, `python3 tests/test_stress.py` et les autres tests du dossier tests. Valider aussi sur matériel, notamment après coupure de courant et reconnexion.
 
 ## Installation
 
