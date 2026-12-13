@@ -80,7 +80,9 @@ def check_ping(client):
         raise OSError("PINGRESP absent ou invalide")
 
 
-def supervise(wlan, modbus, counters=()):
+def supervise(wlan, modbus, counters=(), web=None):
+    import channels
+    rows = None if web else channels.load()
     client = None
     failures = 0
     last_values = {}
@@ -111,6 +113,9 @@ def supervise(wlan, modbus, counters=()):
             data = modbus.read_data() or {}
             for counter in counters:
                 counter.snapshot(data)
+            if web:
+                web.poll(data, True, last_values)
+            data = channels.apply(data, web.rows if web else rows)
             try:
                 if time.ticks_diff(time.ticks_ms(), last_ping) >= MQTT_PING_S * 1000:
                     check_ping(client)
@@ -144,7 +149,17 @@ def supervise(wlan, modbus, counters=()):
                     return reset()
                 print("MQTT indisponible, index conservés")
                 failures = 0
-            time.sleep(MQTT_RETRY_S)
+            if web:
+                for _ in range(MQTT_RETRY_S * 2):
+                    if not wlan.isconnected():
+                        break
+                    raw = modbus.read_data() or {}
+                    for counter in counters:
+                        counter.snapshot(raw)
+                    web.poll(raw, False, last_values)
+                    time.sleep_ms(500)
+            else:
+                time.sleep(MQTT_RETRY_S)
         else:
             time.sleep_ms(READ_INTERVAL)
 
@@ -160,7 +175,14 @@ def main():
     uart = UART(UART_ID, baudrate=9600, bits=8, parity=None, stop=1,
                 tx=Pin(TX_PIN), rx=Pin(RX_PIN), timeout=100, timeout_char=15)
     modbus = ModbusJSY(uart, DEBUG)
-    supervise(wlan, modbus, counters)
+    web = None
+    if WEB_PORT:
+        from dashboard import Dashboard
+        try:
+            web = Dashboard(WEB_PORT, WEB_EDIT_KEY, INDEX_STORAGE)
+        except OSError as error:
+            print("Serveur Web indisponible", error)
+    supervise(wlan, modbus, counters, web)
 
 
 if __name__ == "__main__":

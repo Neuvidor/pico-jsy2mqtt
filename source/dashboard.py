@@ -1,0 +1,85 @@
+import socket
+import json
+import channels
+
+
+class Dashboard:
+    def __init__(self, port, key, storage):
+        self.rows = channels.load()
+        self.key = key
+        self.storage = storage
+        self.server = socket.socket()
+        self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.server.bind(("0.0.0.0", port))
+        self.server.listen(2)
+        self.server.setblocking(False)
+
+    def poll(self, raw, mqtt, cache):
+        try:
+            client, _ = self.server.accept()
+        except OSError:
+            return
+        try:
+            client.settimeout(0.35)
+            self.handle(client, raw, mqtt, cache)
+        except (OSError, ValueError, TypeError, KeyError, IndexError):
+            try:
+                self.reply(client, "400 Bad Request", b"{}")
+            except OSError:
+                pass
+        finally:
+            client.close()
+
+    def reply(self, client, status, body):
+        client.write(("HTTP/1.0 "+status+"\r\nCache-Control: no-store\r\nContent-Type: application/json\r\n\r\n").encode())
+        client.write(body)
+
+    def handle(self, client, raw, mqtt, cache):
+        packet = b""
+        for _ in range(8):
+            part = client.recv(512)
+            if not part:
+                return
+            packet += part
+            if b"\r\n\r\n" in packet:
+                break
+        head, body = packet.split(b"\r\n\r\n", 1)
+        lines = head.split(b"\r\n")
+        method, path, _ = lines[0].split()
+        if method == b"GET" and path == b"/":
+            with open("index.html", "rb") as page:
+                client.write(b"HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\n\r\n")
+                while True:
+                    block = page.read(1024)
+                    if not block:
+                        break
+                    client.write(block)
+            return
+        if method == b"GET" and path == b"/state":
+            result = dict(rows=self.rows, data=channels.apply(raw, self.rows),
+                          mqtt=mqtt, storage=self.storage)
+            self.reply(client, "200 OK", json.dumps(result).encode())
+            return
+        if method != b"POST" or path != b"/channels":
+            return self.reply(client, "404 Not Found", b"{}")
+        headers = {}
+        for line in lines[1:]:
+            name, value = line.split(b":", 1)
+            headers[name.lower()] = value.strip()
+        if not self.key or headers.get(b"x-edit-key") != self.key.encode():
+            return self.reply(client, "403 Forbidden", b"{}")
+        size = int(headers.get(b"content-length", b"0"))
+        if not 0 < size <= 1536:
+            raise ValueError()
+        for _ in range(5):
+            if len(body) >= size:
+                break
+            body += client.recv(size-len(body))
+        if len(body) != size:
+            raise ValueError()
+        rows = channels.validate(json.loads(body.decode()))
+        if rows != self.rows:
+            channels.save(rows)
+            self.rows = rows
+            cache.clear()
+        self.reply(client, "200 OK", b"{}")

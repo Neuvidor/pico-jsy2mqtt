@@ -42,3 +42,7 @@ PULSE_INPUTS = (
 # "rtc" par défaut, sans périphérique externe. "fram" après installation.
 INDEX_STORAGE = "rtc"
 FRAM_ADDRESS = 0x50
+
+# HTTP local. Clé ASCII privée pour autoriser les modifications.
+WEB_PORT = 80
+WEB_EDIT_KEY = ""  # vide : lecture seule

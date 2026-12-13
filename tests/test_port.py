@@ -8,6 +8,7 @@ sys.path.insert(0, "source")
 import config
 
 config.DEBUG = False
+config.WEB_PORT = 0
 uart = Mock()
 pin = Mock(side_effect=lambda n, *args: n if not args else Mock())
 pin.OUT = 1

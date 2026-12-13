@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.2 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -7,8 +7,19 @@ Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main]
 1. Installer le firmware [MicroPython ESP32_GENERIC](https://micropython.org/download/ESP32_GENERIC/) via USB-C. Sauvegarder au préalable les fichiers présents sur la carte.
 2. Dans Thonny, sélectionner MicroPython ESP32 et installer une version de **umqtt.simple** acceptant `connect(timeout=5)` sur la carte via le gestionnaire de paquets. Vérifier en console avec `from umqtt.simple import MQTTClient`.
 3. Dans une copie locale de `source/config.py`, renseigner le Wi-Fi 2,4 GHz et le serveur MQTT. Laisser MQTT_USER vide si le serveur accepte les connexions anonymes. Ne jamais publier les identifiants.
-4. Vérifier `from esp32 import PCNT` (API MicroPython v1.27.0). Copier config.py, index_store.py, pulses.py, modbus_lib.py, boot.py puis main.py à la racine de la carte. Redémarrer. La console USB reste accessible sur UART0.
+4. Vérifier `from esp32 import PCNT` (API MicroPython v1.27.0). Copier config.py, channels.py, dashboard.py, index.html, index_store.py, pulses.py, modbus_lib.py, boot.py puis main.py à la racine de la carte. Redémarrer. La console USB reste accessible sur UART0.
 5. Pour un essai en parallèle du Pico, modifier **MQTT_CLIENT_NAME et MQTT_TOPIC_BASE** sur l’ESP32 et utiliser un JSY distinct. Pour le remplacement, arrêter le Pico avant de reprendre ses paramètres.
+
+## V1.2 · Tableau de bord et personnalisation des voies JSY
+
+1. Sur la carte, conserver les paramètres Wi-Fi, MQTT et PCNT de la version précédente. Ajouter `WEB_PORT = 80` et `WEB_EDIT_KEY = ""` dans config.py. Pour modifier les voies, remplacer la chaîne vide par une clé ASCII privée et unique. Ne pas publier cette clé.
+2. Redémarrer puis ouvrir `http://IP_DE_L_ESP32/` sur le réseau local. Utiliser uniquement sur un réseau de confiance. La consultation est libre et le trafic HTTP, clé comprise, circule en clair. Aucun accès Internet requis. WEB_PORT à 0 désactive le service Web sans annuler les réglages enregistrés.
+3. Toucher une voie, choisir son nom et ses deux libellés de sens (32 caractères chacun), son icône et sa couleur. Saisir la clé et enregistrer. L’écriture flash a lieu uniquement si les paramètres changent. Une copie de secours est conservée. L’enregistrement remplace les réglages des deux voies, éviter les éditions simultanées.
+4. Vérifier la réouverture après redémarrage. Le navigateur trace les 60 dernières secondes de puissance pendant la consultation. La fréquence et les quatre compteurs sont communs. Les onglets de diagnostic avancé et de réglages réseau ne sont pas inclus dans cette version.
+
+Les noms ne changent pas les topics ch1_* et ch2_*. Désactiver une voie suspend ses six publications et masque ses valeurs sans arrêter le JSY. Les dernières valeurs reçues peuvent rester visibles dans Home Assistant. Réactiver une voie relance la publication. Inverser le sens change le signe de power et permute energy_pos et energy_neg, sans modifier les registres du JSY. Cela peut créer une discontinuité dans les statistiques. Choisir le sens avant la mise en service.
+
+Le serveur HTTP est servi par la boucle principale. Les reconnexions MQTT peuvent ralentir la page, et une requête lente peut retarder la lecture série. Les compteurs matériels restent actifs. Vérifier le temps de réponse et la mémoire libre sur carte. Tests hors carte complémentaires avec `python3 tests/test_channels.py`.
 
 ## Quatre compteurs génériques
 
@@ -91,7 +102,7 @@ Adaptation de [la passerelle Aldes](https://github.com/Neuvidor/Open-connect-box
 - Au démarrage et après une perte Wi-Fi, laisser 10 s à la station pour se connecter, puis renouveler les tentatives en conservant les compteurs actifs.
 - En cas d’erreur réseau, fermer la socket et ouvrir une nouvelle session. Après cinq échecs MQTT consécutifs, reprendre un cycle de tentatives sans redémarrage. Pause de 10 s entre les échecs, en plus de la séquence LED et du temps de connexion.
 - Délai de socket de 5 s, hors résolution DNS. Keepalive de 60 s et vérification de PINGRESP toutes les 30 s. La lecture directe de PINGRESP suppose un client uniquement éditeur en QoS 0 sans abonnement.
-- Après reconnexion, publier le premier relevé complet puis les changements. Pendant les tentatives, le JSY est suspendu mais les PCNT continuent de compter. Seuls les cumuls sont récupérés, sans historique intermédiaire.
+- Après reconnexion, publier le premier relevé complet puis les changements. Les PCNT continuent de compter pendant les tentatives. Le JSY est interrogé entre les essais MQTT si le serveur Web est actif. Seuls les cumuls sont récupérés, sans historique intermédiaire.
 
 ### Essais
 

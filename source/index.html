@@ -1,0 +1,103 @@
+<!doctype html><html lang="fr"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Énergie · JSY</title><link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:16px;max-width:780px;background:#08121c;color:#f2f7fc;font:15px system-ui}header,.line,h2,.status{display:flex;align-items:center;justify-content:space-between;gap:6px}
+h1,h2{margin:0}h1{font-size:26px}h2{font-size:19px;margin:22px 0 12px}small,span{color:#abc3d5}small{font-size:12px}
+button,input,select,dialog,.box,.status{color:inherit;background:#102131;border:1px solid #30495c;border-radius:14px;padding:12px;font:inherit}
+button{cursor:pointer}button:active{background:#193248}.status{margin-top:16px;font-size:13px;color:#44e7c1;flex-wrap:wrap}
+#cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.card{text-align:left;overflow-wrap:anywhere;min-width:0;padding:clamp(8px,2.6vw,16px);align-self:stretch}
+.card strong{display:block;color:var(--ink);font-size:16px;min-height:25px}
+.power{font-size:clamp(19px,5.6vw,34px);font-weight:750;margin:10px 0 0}
+.flow{color:var(--ink);min-height:20px}canvas{width:100%;height:50px;margin:8px 0}
+.line{border-top:1px solid #283f50;padding:10px 0;flex-wrap:wrap;font-size:clamp(12px,3vw,15px);font-variant-numeric:tabular-nums}
+.line:first-child{border:0}.line b{margin-left:auto}#pulses .line{font-size:15px;padding:14px 0}
+dialog{max-width:min(94vw,420px);width:100%;padding:18px}dialog::backdrop{background:#000a}dialog h2{margin-top:0}label{display:block;margin:10px 0;color:#bed3e4}
+input,select{width:100%;background:#081420;color:white;margin-top:4px;padding:10px;font-size:16px}
+input[type=checkbox]{width:20px;height:20px;vertical-align:middle;accent-color:#34debc}
+input[type=color]{height:44px;padding:4px}form .pair{display:flex;gap:10px}.pair label{flex:1;min-width:0}
+form button:last-child{background:#38e2bf;color:#072129;font-weight:bold}
+#err{color:#ffb598}footer{text-align:center;padding:18px;color:#98b3c9;font-size:13px}
+</style>
+<header><div><h1>Énergie</h1><small>ESP32 · JSY-MK-194G</small></div><b id="link">Connexion…</b></header>
+<div class="status" id="status">En attente du module</div>
+<h2>Mesures électriques <small id="freq"></small></h2>
+<div id="cards"></div>
+<h2>Compteurs <small>4 entrées</small></h2><div class="box" id="pulses"></div>
+<footer>Toucher une voie pour la personnaliser · Courbes sur 60 s</footer>
+<dialog id="edit"><form id="form">
+<h2 id="title"></h2>
+<label>Nom<input name="name" required maxlength="32"></label>
+<div class="pair"><label>Icône<select name="icon"><option>⚡</option><option>☀</option><option>⌂</option><option>♨</option><option>◉</option><option>↯</option></select></label>
+<label>Couleur<input type="color" name="color"></label></div>
+<div class="pair"><label>Sens positif<input name="positive" required maxlength="32"></label>
+<label>Sens négatif<input name="negative" required maxlength="32"></label></div>
+<label><input name="enabled" type="checkbox"> Afficher et publier cette voie</label>
+<label><input name="invert" type="checkbox"> Inverser le sens</label>
+<small>L’inversion échange les index et change le signe de la puissance. Vérifier l’historique Home Assistant.</small>
+<label>Clé de modification<input type="password" name="key" autocomplete="off" required></label>
+<small>Définir WEB_EDIT_KEY sur la carte pour autoriser l’écriture.</small>
+<p id="err" role="alert"></p>
+<div class="line"><button type="button" id="cancel">Annuler</button><button>Enregistrer</button></div>
+</form></dialog>
+<script>
+const $=id=>document.getElementById(id), formEl=$('form'), fields=formEl.elements;
+let rows, draft, index, historyData=[[],[]], busy=false;
+const fmt=(v,n)=>v==null?'—':Number(v).toLocaleString('fr-FR',{minimumFractionDigits:n,maximumFractionDigits:n});
+function add(parent,tag,text,cls){
+ const node=document.createElement(tag);node.textContent=text;node.className=cls||'';parent.append(node);return node
+}
+function line(parent,name,value){
+ const l=add(parent,'div','','line');add(l,'span',name);add(l,'b',value)
+}
+function graph(parent,i,v,color){
+ const c=add(parent,'canvas','');c.width=440;c.height=100;
+ const now=Date.now(),h=historyData[i];if(v==null){h.length=0;return}
+ h.push([now,v]);while(h.length&&now-h[0][0]>60000)h.shift();
+ const vals=h.map(x=>x[1]),lo=Math.min(...vals),hi=Math.max(...vals);
+ const g=c.getContext('2d');g.strokeStyle=color;g.lineWidth=4;g.beginPath();
+ for(const [t,p] of h)g.lineTo(440-(now-t)*440/60000,hi===lo?50:94-88*(p-lo)/(hi-lo));g.stroke()
+}
+function render(s){
+ const d=s.data;rows=s.rows;
+ $('link').textContent='● En ligne';$('link').style.color='#42e6bc';
+ $('status').textContent='✓ Wi-Fi   ·   MQTT '+(s.mqtt?'✓':'hors ligne')+'   ·   JSY '+(d.frequency==null?'absent':'✓')+'   ·   '+s.storage.toUpperCase();
+ $('freq').textContent=fmt(d.frequency,2)+' Hz';
+ rows.forEach((r,i)=>{
+ let card=$('card'+i);
+ if(!card){card=add($('cards'),'button','','card');card.id='card'+i;card.onclick=()=>openEdit(i)}
+ card.replaceChildren();card.style.setProperty('--ink',r.color);
+ add(card,'strong',r.icon+' '+r.name+' ✎');
+ if(!r.enabled){add(card,'p','Désactivée');historyData[i]=[];return}
+ const get=k=>d['ch'+(i+1)+'_'+k],p=get('power');
+ add(card,'div',fmt(p,0)+' W','power');add(card,'div',p==null?'Sans mesure':p===0?'Neutre':p>0?'↓ '+r.positive:'↑ '+r.negative,'flow');
+ graph(card,i,p,r.color);
+ for(const [n,k,u,precision] of [['Tension','voltage','V',1],['Courant','current','A',2],['FP','power_factor','',2],[r.positive,'energy_pos','kWh',3],[r.negative,'energy_neg','kWh',3]])
+ line(card,n,fmt(get(k),precision)+' '+u)
+ });
+ $('pulses').replaceChildren();
+ for(let i=1;i<=4;i++){const k='pulse/'+i+'/';line($('pulses'),'Compteur '+i,String(d[k+'total']??'—').replace('.',',')+' '+(d[k+'unit']||''))}
+}
+function openEdit(i){
+ index=i;draft=rows.map(r=>({...r}));$('title').textContent='Voie '+(i+1);
+ for(const [k,v] of Object.entries(draft[i]))fields.namedItem(k)[typeof v==='boolean'?'checked':'value']=v;
+ $('err').textContent='';$('edit').showModal()
+}
+$('cancel').onclick=()=>$('edit').close();
+$('edit').onclose=()=>fields.namedItem('key').value='';
+formEl.onsubmit=async e=>{
+ e.preventDefault();if(busy)return;busy=true;
+ const row=draft[index];for(const k in row){let field=fields.namedItem(k);row[k]=field.type==='checkbox'?field.checked:field.value.trim()}
+ try{
+ const res=await fetch('/channels',{method:'POST',headers:{'X-Edit-Key':fields.namedItem('key').value},body:JSON.stringify(draft)});
+ if(!res.ok)throw Error(res.status===403?'Clé refusée ou lecture seule.':'Vérifier les champs et la mémoire.');
+ rows=draft;historyData[index]=[];$('edit').close();await refresh()
+ }catch(err){$('err').textContent=err.message}finally{busy=false}
+};
+async function refresh(){
+ try{const res=await fetch('/state',{signal:AbortSignal.timeout(15000)});if(!res.ok)throw Error();render(await res.json())}
+ catch{$('link').textContent='Hors ligne';$('link').style.color='#ffa889';$('status').textContent='Dernières valeurs reçues · données figées'}
+}
+async function tick(){if(!busy&&!document.hidden)await refresh();setTimeout(tick,1000)}tick()
+</script></html>
