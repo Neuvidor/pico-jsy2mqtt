@@ -160,6 +160,7 @@ def recover(reader, prefix, journal, version):
     try:
         reader.connect(clean_session=True, timeout=3)
         counts = read_counts(reader.sock, prefix, journal, version)
+        journal.absent = sum(1 << i for i, value in enumerate(counts) if value is None)
         if journal.mask or any(value is not None for value in counts):
             journal.restore(counts)
         elif not journal.protected:
@@ -168,6 +169,7 @@ def recover(reader, prefix, journal, version):
             journal.protect()
         print("Index absolus, masque", journal.mask)
     except Exception as error:
+        journal.absent = 0
         journal.empty_since = None
         for i in range(4):
             if not journal.checked & (1<<i):

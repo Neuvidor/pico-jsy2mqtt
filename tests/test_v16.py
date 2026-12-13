@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp:
     legacy[1].update(enabled=False,color="#abcdef")
     with open(channels.LEGACY_PATH,"w") as f:
         json.dump(legacy,f)
-    web = Dashboard(0, "secret", "rtc", "1.6.1")
+    web = Dashboard(0, "secret", "rtc", "1.6.2")
     try:
         assert web.rows[0]["name"]=="PAC" and web.rows[0]["allow_negative"]
         assert "positive" not in web.rows[0] and web.rows[1]["color"]=="#abcdef"
@@ -67,9 +67,8 @@ with tempfile.TemporaryDirectory() as tmp:
         before=web.meter_rows[0].copy()
         edit=dict(index=0,before=before,row=dict(before,enabled=False))
         web.journal=Mock(checked=0)
-        assert request(web,"/meters",edit,token)[0]==b"409"
-        web.journal=None
         assert request(web,"/meters",edit,token)[0]==b"200" and web.sync_pending
+        web.journal=None
         assert meters.visible({"pulse/1/count":10,"pulse/2/count":20},web.meter_rows)=={"pulse/2/count":20}
     finally:
         web.server.close()
@@ -125,7 +124,7 @@ try: run(wlan,bus,counters,web,journal)
 except Done: pass
 def payloads(suffix):
     return [c.args[1] for c in client.publish.call_args_list if c.args[0]==("JSY-MK-194G/"+suffix).encode()]
-assert payloads("system/version")==[b"1.6.1"]*3
+assert payloads("system/version")==[b"1.6.2"]*3
 assert payloads("system/status")==[b"online"]*3
 assert payloads("electricity/1/power")==[b"50"]*3
 assert payloads("electricity/2/power")==[b"60",b"60",b""]

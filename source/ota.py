@@ -7,6 +7,18 @@ import ota_boot as boot
 CHUNK = 768
 
 
+def required_mask(rows=None):
+    if rows is None:
+        return 15
+    return sum(1 << i for i, row in enumerate(rows) if row["enabled"])
+
+
+def ready_for(mqtt, journal, rows=None):
+    mask = required_mask(rows)
+    return bool(mqtt and journal is not None and not journal.fault
+                and journal.checked & mask == mask)
+
+
 class Manager:
     def __init__(self, version):
         self.version = version
@@ -30,7 +42,7 @@ class Manager:
         if not self.token or request.get("token") != self.token:
             raise ValueError("Session OTA invalide")
 
-    def handle(self, request, mqtt, journal):
+    def handle(self, request, mqtt, journal, rows=None):
         if type(request) is not dict:
             raise ValueError("Requête OTA invalide")
         op = request.get("op")
@@ -101,8 +113,8 @@ class Manager:
             self.phase = "verified"
             return {}
         if op in ("install", "rollback", "restart"):
-            if not mqtt or journal is None or journal.checked != 15 or journal.fault:
-                raise ValueError("MQTT et quatre index validés requis")
+            if not ready_for(mqtt, journal, rows):
+                raise ValueError("MQTT et index des voies actives validés requis")
             if op == "install":
                 self.require_token(request)
                 if self.phase != "verified":

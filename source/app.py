@@ -6,9 +6,10 @@ from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
-PROJECT_VERSION = "1.6.1"
+PROJECT_VERSION = "1.6.2"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
+DEBUG_MQTT = globals().get("DEBUG_MQTT", False)
 
 
 def git_blob(path):
@@ -215,7 +216,7 @@ def publish_batch(client, data, rows, cache, journal=None):
             retained(client, key, payload)
         cache[key] = value
         sent = True
-        if DEBUG:
+        if DEBUG_MQTT:
             print("Publié MQTT:", key, "=>", value)
     if sent:
         indicate_batch()
@@ -266,6 +267,7 @@ def connect_mqtt():
     try:
         client.set_last_will(mqtt_topic("status"), b"offline", retain=True)
         client.connect(timeout=MQTT_TIMEOUT_S)
+        client.sock.settimeout(MQTT_TIMEOUT_S)
     except Exception:
         close_client(client)
         raise
@@ -285,10 +287,69 @@ def snapshot_counters(data, counters, journal):
             counter.snapshot(data)
 
 
-def supervise(wlan, modbus, counters=(), web=None, journal=None):
+class Health:
+    """Supervision RAM; aucun feed depuis les IRQ."""
+    def __init__(self, watchdog=None, cause=None):
+        self.wdt = watchdog
+        self.cause = cause
+        self.stage = "startup"
+        self.last = time.ticks_ms()
+        self.uptime = self.max_loop = self.cycles = self.connections = 0
+        self.free = self.min_free = None
+        self.gc_at = self.last
+        self.error = ""
+        try:
+            with open("last-error.json") as f:
+                import json
+                self.previous = json.load(f)
+        except (OSError, ValueError):
+            self.previous = None
+
+    def step(self, stage):
+        self.stage = stage
+
+    def progress(self):
+        import gc
+        now = time.ticks_ms()
+        elapsed = max(0, time.ticks_diff(now, self.last))
+        self.uptime += elapsed
+        self.max_loop = max(self.max_loop, elapsed)
+        self.last = now
+        self.cycles += 1
+        if self.cycles == 1 or time.ticks_diff(now, self.gc_at) >= 30000:
+            gc.collect()
+            self.gc_at = now
+        if hasattr(gc, "mem_free"):
+            self.free = gc.mem_free()
+            self.min_free = self.free if self.min_free is None else min(self.min_free, self.free)
+        if self.wdt is not None:
+            self.wdt.feed()
+
+    def status(self):
+        return dict(uptime_s=self.uptime//1000, max_loop_ms=self.max_loop,
+                    ram_free=self.free, ram_min=self.min_free, mqtt_connections=self.connections,
+                    cycles=self.cycles, stage=self.stage, watchdog=self.wdt is not None,
+                    reset_cause=self.cause, last_error=self.error, previous_error=self.previous)
+
+    def fatal(self, error):
+        self.error = type(error).__name__
+        try:
+            import gc
+            gc.collect()
+            import json
+            import ota_boot
+            record = dict(version=PROJECT_VERSION, stage=self.stage, error=self.error)
+            if record != self.previous:
+                ota_boot.atomic("last-error.json", json.dumps(record).encode())
+        except Exception:
+            pass
+
+
+def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
     import channels
     import meters
     import ota_boot
+    from ota import required_mask, ready_for
     rows = None if web else channels.load()
     meter_rows = meters.load(False) if counters and not web else None
     # Sans meters.json, les PCNT utilisent PULSE_INPUTS ; publier aussi ces
@@ -300,12 +361,17 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
     last_values = {}
     metadata_cache = {}
     while True:
+        if health:
+            health.progress()
+            health.step("wifi")
         ota_boot.deadline()
         if not wlan.isconnected():
             if manager is not None:
                 manager.abort_pending("Wi-Fi interrompu : action OTA annulée")
             close_client(client)
             client = None
+            if journal is not None:
+                journal.absent = 0
             if not ensure_wifi(wlan):
                 if counters:
                     print("Wi-Fi indisponible, index conservés")
@@ -313,13 +379,18 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                 print("Wi-Fi indisponible, redémarrage")
                 return reset()
         if client is None:
+            if health:
+                health.step("mqtt_connect")
             print("Connexion MQTT", failures + 1)
             try:
                 client = connect_mqtt()
             except Exception as error:
                 print("Connexion MQTT impossible", error)
             if client is not None:
+                if health:
+                    health.connections += 1
                 if journal is not None:
+                    journal.absent = 0
                     journal.empty_since = None
                 publish_version(client)
                 last_values.clear()
@@ -334,16 +405,26 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
 
         if client is not None:
             started = time.ticks_ms()
-            if journal is not None and journal.needs_check:
+            current_rows = getattr(web, "meter_rows", None) if web else (meter_rows or meter_metadata_rows)
+            needed = required_mask(current_rows)
+            if journal is not None and journal.needs_check and (last_attempt is None or journal.checked & needed != needed):
                 if last_attempt is None or time.ticks_diff(started, last_attempt) >= 30000:
+                    if health:
+                        health.step("restore")
                     from restore import recover
                     last_attempt = started
                     recover(mqtt_client("-restore"), MQTT_TOPIC_BASE, journal, PROJECT_VERSION)
+            if health:
+                health.step("modbus")
             data = modbus.read_data() or {}
             valid = bool(data)
             snapshot_counters(data, counters, journal)
             if web:
+                if health:
+                    health.step("http")
                 web.poll(data, True, last_values)
+            if health:
+                health.step("filter")
             active = web.rows if web else rows
             data = channels.apply(data, active)
             active_meters = getattr(web, "meter_rows", None) if web else meter_rows
@@ -352,6 +433,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
             pulse_rows = active_meters or meter_metadata_rows
             data = meters.visible(data, pulse_rows)
             try:
+                if health:
+                    health.step("mqtt_publish")
                 if web and getattr(web, "sync_pending", False):
                     last_values.clear()
                     metadata_cache.clear()
@@ -359,6 +442,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                     js_online = None
                     pulse_status = None
                     announce = True
+                    if journal is not None and journal.checked & required_mask(pulse_rows) != required_mask(pulse_rows):
+                        last_attempt = None
                 refresh_network = announce
                 if time.ticks_diff(time.ticks_ms(), last_ping) >= MQTT_PING_S * 1000:
                     check_ping(client)
@@ -401,7 +486,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                 if web and getattr(web, "sync_pending", False):
                     web.sync_pending = False
                 failures = 0
-                ready = web and journal is not None and journal.checked == 15 and not journal.fault
+                ready = ready_for(True, journal, pulse_rows)
                 if ready:
                     ota_boot.healthy()
                 if manager is not None and manager.action:
@@ -419,10 +504,16 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                             if tuple(c.count() for c in counters) != journal.saved:
                                 raise OSError("Impulsions pendant la préparation; réessayer au repos")
                             check_ping(client)
+                        if health:
+                            health.step("ota_install")
                         manager.perform(flush)
             except OSError as error:
                 if manager is not None:
                     manager.abort_pending("MQTT interrompu : action OTA annulée")
+                if health:
+                    health.error = "MQTT OSError"
+                if journal is not None:
+                    journal.absent = 0
                 print("Session MQTT interrompue", error)
                 close_client(client)
                 client = None
@@ -438,6 +529,10 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                 failures = 0
             if web:
                 for _ in range(MQTT_RETRY_S * 2):
+                    if health:
+                        health.progress()
+                        health.step("mqtt_offline_http")
+                    ota_boot.deadline()
                     if not wlan.isconnected():
                         break
                     raw = modbus.read_data() or {}
@@ -452,6 +547,31 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
 
 
 def main():
+    import machine
+    import ota_boot
+    watchdog = None
+    try:
+        watchdog = machine.WDT(timeout=60000)
+    except (AttributeError, OSError, ValueError) as error:
+        print("Watchdog indisponible", type(error).__name__)
+    health = Health(watchdog, machine.reset_cause())
+    health.progress()
+    try:
+        run_device(health)
+    except Exception as error:
+        health.fatal(error)
+        if ota_boot.TRIAL:
+            raise
+        try:
+            import sys
+            sys.print_exception(error)
+        except Exception:
+            pass
+        time.sleep_ms(1000)
+        machine.reset()
+
+
+def run_device(health):
     from pulses import build_inputs
     from index_store import startup_journal, RTCStorage
     journal = startup_journal(INDEX_STORAGE, FRAM_ADDRESS)
@@ -473,9 +593,10 @@ def main():
         try:
             web = Dashboard(WEB_PORT, WEB_EDIT_KEY, "rtc" if isinstance(journal.backend, RTCStorage) else "fram", PROJECT_VERSION)
             web.journal = journal
+            web.health = health
         except OSError as error:
             print("Serveur Web indisponible", error)
-    supervise(wlan, modbus, counters, web, journal)
+    supervise(wlan, modbus, counters, web, journal, health)
 
 
 if __name__ == "__main__":

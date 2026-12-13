@@ -127,6 +127,7 @@ class Journal:
         self.operations = [None]*4
         self.revisions = [(0, None)]*4
         self.empty_since = None
+        self.absent = 0
         self.protected = bool(self.mask or self.damaged or getattr(backend, "truncated", False))
         self.marked = False
         self.busy = False
@@ -164,7 +165,7 @@ class Journal:
             self.restore((0, 0, 0, 0))
 
     def save(self, counts, mask=FULL, force=False, checked=None, token=None):
-        if not force and counts == self.saved and self.mask == mask:
+        if not force and not self.fault and counts == self.saved and self.mask == mask:
             return
         if checked is None:
             checked = mask
@@ -250,6 +251,21 @@ class Journal:
         finally:
             self.busy = False
         self.checkpoint()
+
+    def initialize_missing(self, i, baseline):
+        # Base au démarrage avant les impulsions locales en attente.
+        if type(i) is not int or not 0 <= i < 4:
+            raise ValueError("Voie invalide")
+        bit = 1 << i
+        if self.checked & bit or self.mask & bit or not self.absent & bit:
+            raise ValueError("Absence non confirmée ou base déjà connue")
+        if type(baseline) is not int or not 0 <= baseline < 1 << 64:
+            raise ValueError("Index brut invalide")
+        self.restore(tuple(baseline if n == i else None for n in range(4)))
+        if not self.checked & bit:
+            raise OSError("Initialisation non confirmée")
+        self.protect()
+        self.absent &= ~bit
 
     def checkpoint(self, event=None):
         # Les callbacks GPIO et Timer sont différés par MicroPython ESP32.

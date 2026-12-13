@@ -20,6 +20,7 @@ class Dashboard:
         self.login_failures = 0
         self.login_at = 0
         self.sync_pending = False
+        self.health = None
         self.ota = ota.Manager(version) if version else None
         self.storage = storage
         self.server = socket.socket()
@@ -36,16 +37,22 @@ class Dashboard:
         try:
             client.settimeout(0.35)
             self.handle(client, raw, mqtt, cache)
-        except (OSError, ValueError, TypeError, KeyError, IndexError):
+        except (OSError, ValueError, TypeError, KeyError, IndexError, UnicodeError, MemoryError) as error:
+            if isinstance(error, MemoryError):
+                import gc
+                gc.collect()
             try:
                 self.reply(client, "400 Bad Request", b"{}")
-            except OSError:
+            except (OSError, MemoryError):
                 pass
         finally:
-            client.close()
+            try:
+                client.close()
+            except OSError:
+                pass
 
     def reply(self, client, status, body):
-        client.write(("HTTP/1.0 "+status+"\r\nCache-Control: no-store\r\nContent-Type: application/json\r\n\r\n").encode())
+        client.write(("HTTP/1.0 "+status+"\r\nCache-Control: no-store\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\n\r\n").encode())
         client.write(body)
 
     @staticmethod
@@ -121,9 +128,14 @@ class Dashboard:
                 result["ota"] = manager.status()
             if self.journal:
                 result["journal"] = self.journal.diagnostics()
+                result["required_mask"] = ota.required_mask(meter_rows)
+                result["ota_ready"] = ota.ready_for(mqtt, self.journal, meter_rows)
+                result["index_absent"] = getattr(self.journal, "absent", 0)
+            if getattr(self, "health", None) is not None:
+                result["health"] = self.health.status()
             self.reply(client, "200 OK", json.dumps(result).encode())
             return
-        if method != b"POST" or path not in (b"/login", b"/logout", b"/channels", b"/meters", b"/ota"):
+        if method != b"POST" or path not in (b"/login", b"/logout", b"/channels", b"/meters", b"/ota", b"/initialize"):
             return self.reply(client, "404 Not Found", b"{}")
         if path != b"/login" and not self.authorized(headers, touch=True):
             return self.reply(client, "403 Forbidden", b"{}")
@@ -155,11 +167,27 @@ class Dashboard:
         if path == b"/logout":
             self.session = None
             return self.reply(client, "200 OK", b"{}")
+        if path == b"/initialize":
+            if not mqtt or self.journal is None or self.journal.fault:
+                return self.reply(client, "409 Conflict", b"{}")
+            try:
+                i = request["index"]
+                base = request["base"]
+                if type(i) is not int or not 0 <= i < 4 or not self.meter_rows[i]["enabled"]:
+                    raise ValueError("Activer la voie avant initialisation")
+                if type(base) is not str or not 1 <= len(base) <= 20 or not all("0" <= c <= "9" for c in base):
+                    raise ValueError("Index brut entier requis")
+                self.journal.initialize_missing(i, int(base))
+                cache.clear()
+                self.sync_pending = True
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                return self.reply(client, "409 Conflict", json.dumps({"error":str(error)[:160]}).encode())
+            return self.reply(client, "200 OK", b"{}")
         if path == b"/ota":
             if self.ota is None:
                 return self.reply(client, "404 Not Found", b"{}")
             try:
-                result = self.ota.handle(request, mqtt, self.journal)
+                result = self.ota.handle(request, mqtt, self.journal, self.meter_rows)
             except (OSError, ValueError, TypeError, KeyError) as error:
                 return self.reply(client, "400 Bad Request", json.dumps({"error": str(error)[:160]}).encode())
             return self.reply(client, "200 OK", json.dumps(result).encode())
@@ -169,9 +197,6 @@ class Dashboard:
                 return self.reply(client, "409 Conflict", b"{}")
             i = request["index"]
             if rows != self.meter_rows:
-                old = self.meter_rows[i]
-                if old["enabled"] and not rows[i]["enabled"] and self.journal is not None and not self.journal.checked & (1<<i):
-                    return self.reply(client, "409 Conflict", json.dumps({"error":"Index non restauré : désactivation refusée"}).encode())
                 meters.save(rows)
                 self.meter_rows = rows
                 cache.clear()

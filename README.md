@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.6.1 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.6.2 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -85,6 +85,14 @@ Installer les filtres près de l'ESP32, utiliser une paire torsadée par contact
 Ces variantes sont des propositions calculées, non qualifiées sur le matériel réel. La durée minimale des impulsions et les caractéristiques exactes des condensateurs doivent être vérifiées. Aucune modification du firmware nécessaire pour les trois variantes passives.
 
 Ancien montage 10 kΩ / 1 kΩ / 4,7 µF, conservé pour référence : [PDF](docs/cablage/Antirebond-GIOANOLA.pdf) · [PNG](docs/cablage/Antirebond-GIOANOLA.png). Ces dessins ne représentent pas les nouvelles variantes.
+
+## V1.6.2 · Robustesse et voies désactivées
+
+L'OTA et la validation de démarrage utilisent le masque des voies Pulse actives (0 à 15), et non systématiquement 15. Une voie désactivée sans index ne bloque plus la maintenance ni les autres voies. La restauration interroge tous les index une fois à la reconnexion si nécessaire, puis toutes les 30 s si une voie active reste en attente. Une voie inconnue peut être désactivée sans supprimer une éventuelle sauvegarde non vérifiée. Après réactivation, si une lecture complète du broker confirme l'absence de tout index et qu'aucune base locale n'existe, Paramètres permet une initialisation explicite de la base brute au démarrage; les impulsions en attente sont ajoutées. Jamais de zéro implicite sur une installation déjà commissionnée. La RTC seule ne garantit pas la conservation des impulsions non publiées lors d'une coupure secteur; FRAM nécessaire pour cette exigence, hors fronts pendant arrêt.
+
+Watchdog ESP32 60 s alimenté exclusivement par la progression de la boucle, y compris les tentatives réseau et le service Web hors MQTT. Timeout explicite MQTT après connect. Collecte RAM périodique (30 s), suivi RAM libre/minimum observé, durée maximale entre points de progression, nombre de connexions et cause du reset dans /state.health, sans nouveau menu ni topic. Exception fatale: trace bornée last-error.json (type, étape, version), redémarrage matériel; en essai OTA, laisser le lanceur gérer le rollback. Une expiration watchdog ne permet pas de sauvegarder l'étape exacte en flash; la cause de reset reste observable. Traces MQTT par valeur désactivées par défaut (DEBUG_MQTT=True optionnel dans config.py). Aucun changement du lanceur OTA ni du firmware. La boucle reste coopérative; le watchdog ne garantit pas l'absence d'une perte d'impulsion au redémarrage.
+
+Transition V1.6.0/1.6.1: leur contrôle OTA exige encore les quatre index. Pour installer V1.6.2, transférer les fichiers applicatifs du manifeste par USB sans effacer la Flash ni les paramètres, ou restaurer une dernière fois les quatre index réels sur MQTT avant OTA. Ne jamais inventer un index zéro. Après V1.6.2, aucune manipulation MQTT n'est requise pour une voie désactivée. Les tests de simulation ne remplacent pas la validation MicroPython ESP32 et l'endurance physique.
 
 ## V1.6.1 · Affichage électrique
 
