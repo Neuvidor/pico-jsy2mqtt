@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.2.6 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.3.0 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -91,8 +91,37 @@ Ancien montage 10 kΩ / 1 kΩ / 4,7 µF, conservé pour référence : [PDF](docs
 1. Installer le firmware [MicroPython ESP32_GENERIC](https://micropython.org/download/ESP32_GENERIC/) via USB-C. Sauvegarder au préalable les fichiers présents sur la carte.
 2. Dans Thonny, sélectionner MicroPython ESP32 et installer une version de **umqtt.simple** acceptant `connect(timeout=5)` sur la carte via le gestionnaire de paquets. Vérifier en console avec `from umqtt.simple import MQTTClient`.
 3. Dans une copie locale de `source/config.py`, renseigner le Wi-Fi 2,4 GHz et le serveur MQTT. Laisser MQTT_USER vide si le serveur accepte les connexions anonymes. Ne jamais publier les identifiants.
-4. Vérifier `from esp32 import PCNT` (API MicroPython v1.27.0). Copier config.py, channels.py, dashboard.py, index.html, index_store.py, restore.py, pulses.py, modbus_lib.py, boot.py puis main.py à la racine de la carte. Redémarrer. La console USB reste accessible sur UART0.
+4. Vérifier `from esp32 import PCNT` (API MicroPython v1.27.0). Copier config.py, channels.py, meters.py, dashboard.py, index.html, index_store.py, restore.py, pulses.py, modbus_lib.py, boot.py puis main.py à la racine de la carte. Redémarrer. La console USB reste accessible sur UART0.
 5. Pour un essai en parallèle du Pico, modifier **MQTT_CLIENT_NAME et MQTT_TOPIC_BASE** sur l’ESP32 et utiliser un JSY distinct. Pour le remplacement, arrêter le Pico avant de reprendre ses paramètres.
+
+## V1.3.0 · Personnalisation des quatre compteurs
+
+Depuis la V1.2.6, remplacer ensemble **meters.py** (nouveau), **dashboard.py**, **index.html** et **main.py**. Conserver config.py (Wi-Fi, MQTT, GPIO), channels.json, meters.json s'il existe, pcnt-commissioned.flag et le journal. Ne pas effacer la Flash. Le format du journal RTC/FRAM, les index bruts et les topics MQTT restent inchangés.
+
+### Utilisation
+
+Dans la page Web, toucher un compteur ou choisir **Réglages → Compteur 1 à 4**. Renseigner une clé ASCII privée et non vide dans WEB_EDIT_KEY de config.py, si elle n'a pas encore été définie, puis redémarrer une seule fois pour activer l'édition. La clé circule en HTTP clair : utiliser uniquement un LAN de confiance.
+
+| Champ | Utilisation |
+|---|---|
+| Nom, icône, couleur | Personnalisation indépendante de chaque compteur |
+| Coefficient par impulsion | Nombre décimal strictement positif, de 0,000000001 à 1 000 000 000, jusqu'à 9 décimales ; virgule ou point dans le formulaire |
+| Unité | Texte libre, 12 caractères maximum (L, m³, kWh, imp…) |
+| Afficher | Masque les valeurs à l'écran uniquement ; le comptage et MQTT restent actifs |
+
+| Capteur | Coefficient | Unité |
+|---|---:|---|
+| GIOANOLA 1 L/impulsion | 1 | L |
+| GIOANOLA 1 L/impulsion | 0,001 | m³ |
+| Compteur 0,25 L/impulsion | 0,25 | L |
+| Compteur 0,1 L/impulsion | 0,1 | L |
+| Compteur 1 000 imp/kWh | 0,001 | kWh |
+
+Le total est calculé exactement à partir du nombre brut d'impulsions et du coefficient décimal, sans flottants. Exemple : 1 250 impulsions × 0,001 = 1,250 m³. Le formulaire affiche un aperçu et demande confirmation avant un changement d'unité ou de coefficient. **Attention : tout l'index historique est recalculé**, ce qui peut créer une discontinuité dans Home Assistant. Adapter ses unités et statistiques si nécessaire. Les topics count et revision sont conservés ; total et unit sont republiés après l'enregistrement, dès la prochaine publication MQTT possible. Les publications ne sont pas atomiques.
+
+Les paramètres sont enregistrés à chaud dans meters.json, avec une copie de secours meters.json.bak. Pas d'écriture Flash à chaque impulsion. Au premier démarrage sans ce fichier, les valeurs de PULSE_INPUTS servent de défaut ; le fichier Web devient prioritaire ensuite, y compris si le serveur Web est désactivé. Si les deux copies sont illisibles, les valeurs de config.py sont reprises : contrôler l'unité et le coefficient avant de poursuivre l'exploitation. Les GPIO, fronts, filtres PCNT et index bruts ne sont pas modifiables depuis l'interface. Les compteurs non restaurés ne publient toujours aucun cumul provisoire.
+
+Tests : `python3 tests/test_meters.py` depuis la racine ; vérifier également sur carte la conservation des index après modification à chaud, redémarrage et reconnexion MQTT. La personnalisation ne requiert pas de FRAM.
 
 ## V1.2.6 · Redémarrages successifs et diagnostic
 
@@ -187,7 +216,7 @@ La navigation pointe vers les mesures, les compteurs, le diagnostic de connexion
 
 | Topic par défaut | Contenu |
 |---|---|
-| JSY-MK-194G/version | 1.2.6, défini par PROJECT_VERSION dans main.py et affiché sur la page |
+| JSY-MK-194G/version | 1.3.0, défini par PROJECT_VERSION dans main.py et affiché sur la page |
 | JSY-MK-194G/main_git_blob | 12 premiers caractères du SHA-1 Git de main.py calculé au démarrage ou indisponible |
 
 Comparer le second message au début de la sortie de `git hash-object source/main.py`. Il identifie uniquement le fichier principal, y compris les fins de ligne. Il ne couvre ni les autres fichiers ni les réglages. Incrémenter PROJECT_VERSION pour chaque nouvelle livraison. Le broker peut conserver ces valeurs quand la carte est hors ligne. Vérifier la connexion séparément.
