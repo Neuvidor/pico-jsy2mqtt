@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.3.0 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.4.0 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -91,8 +91,44 @@ Ancien montage 10 kΩ / 1 kΩ / 4,7 µF, conservé pour référence : [PDF](docs
 1. Installer le firmware [MicroPython ESP32_GENERIC](https://micropython.org/download/ESP32_GENERIC/) via USB-C. Sauvegarder au préalable les fichiers présents sur la carte.
 2. Dans Thonny, sélectionner MicroPython ESP32 et installer une version de **umqtt.simple** acceptant `connect(timeout=5)` sur la carte via le gestionnaire de paquets. Vérifier en console avec `from umqtt.simple import MQTTClient`.
 3. Dans une copie locale de `source/config.py`, renseigner le Wi-Fi 2,4 GHz et le serveur MQTT. Laisser MQTT_USER vide si le serveur accepte les connexions anonymes. Ne jamais publier les identifiants.
-4. Vérifier `from esp32 import PCNT` (API MicroPython v1.27.0). Copier config.py, channels.py, meters.py, dashboard.py, index.html, index_store.py, restore.py, pulses.py, modbus_lib.py, boot.py puis main.py à la racine de la carte. Redémarrer. La console USB reste accessible sur UART0.
+4. Vérifier `from esp32 import PCNT` (API MicroPython v1.27.0). Copier config.py, channels.py, meters.py, dashboard.py, index.html, index_store.py, restore.py, pulses.py, modbus_lib.py, boot.py, ota_boot.py, ota.py, app.py puis main.py à la racine de la carte. Redémarrer. La console USB reste accessible sur UART0.
 5. Pour un essai en parallèle du Pico, modifier **MQTT_CLIENT_NAME et MQTT_TOPIC_BASE** sur l’ESP32 et utiliser un JSY distinct. Pour le remplacement, arrêter le Pico avant de reprendre ses paramètres.
+
+## V1.4.0 · Mise à jour Wi-Fi depuis Maintenance
+
+**Installation initiale USB obligatoire** depuis V1.3.0 : relever les index, arrêter les écoulements, conserver config.py et les données de sauvegarde. Télécharger ensemble les six fichiers suivants depuis la branche esp32-micropython : app.py, ota_boot.py, ota.py, dashboard.py, index.html, main.py. Les autres fichiers de la V1.3.0 sont compatibles. Ne pas effacer la Flash. Le lanceur main.py et ota_boot.py sont stables et ne seront pas remplacés par OTA.
+
+Depuis le répertoire source sur Windows :
+
+```powershell
+$base = "https://raw.githubusercontent.com/Neuvidor/pico-jsy2mqtt/esp32-micropython/source"
+$files = @("app.py","ota_boot.py","ota.py","dashboard.py","index.html","main.py")
+foreach ($f in $files) { Invoke-WebRequest "$base/$f" -OutFile $f -ErrorAction Stop }
+py -m mpremote connect COM7 fs cp app.py ota_boot.py ota.py dashboard.py index.html main.py :/
+```
+
+Conserver la clé WEB_EDIT_KEY privée et non vide dans config.py. Si nécessaire, modifier uniquement ce fichier localement puis le transférer. Redémarrer avec le bouton EN une fois le transfert terminé. Vérifier la version, les quatre index et les états MQTT et Web.
+
+### Utilisation
+
+1. Ouvrir **Maintenance** dans la barre de navigation.
+2. **Vérifier sur GitHub** : le navigateur lit le manifeste OTA de la branche. La version installée et la version disponible sont affichées.
+3. Saisir la clé privée puis **Télécharger et vérifier** : les fichiers sont téléchargés par le navigateur en HTTPS depuis le commit immuable annoncé et transférés sur le LAN par blocs de 768 octets. La carte vérifie les tailles et les SHA-256. La progression suit les octets reçus. Le navigateur doit rester ouvert pendant le transfert.
+4. **Installer et redémarrer** : arrêter le débit d'eau et vérifier les quatre index. La carte sauvegarde les fichiers actifs et confirme la sauvegarde des index ainsi que la session MQTT avant de redémarrer. Une réinstallation de la même version permet de tester l'OTA.
+5. Après démarrage, la nouvelle version est validée lorsque Web, MQTT et les quatre index sont opérationnels. Le JSY peut rester absent. Le délai de validation est de 180 s lorsque la boucle de supervision peut s'exécuter. En cas d'exception ou de redémarrage avant validation, le lanceur restaure la version précédente. **Restaurer la version précédente** permet aussi un retour manuel après validation. **Redémarrer** utilise la même vérification des index.
+
+### Garanties et limites
+
+- Le paquet complet est vérifié avant de remplacer les fichiers actifs. Les répertoires .ota-new et .ota-old contiennent le paquet et sa sauvegarde. Un état persistant (.ota-state) permet de reprendre une installation interrompue, ou de restaurer les fichiers sauvegardés, avant import de l'application. Le mécanisme suppose le fonctionnement de LittleFS et son renommage atomique ; en cas de corruption du système de fichiers, l'accès USB reste nécessaire.
+- config.py, boot.py, main.py, ota_boot.py, channels.json, meters.json, marqueur d'initialisation, bibliothèque MQTT et journal des index sont exclus de la liste des fichiers remplaçables. Un changement du protocole OTA ou du lanceur nécessite une intervention USB.
+- Les PCNT restent actifs pendant la réception des blocs. Le téléchargement et les écritures peuvent ralentir les traitements réseau. Les impulsions pendant le reset et avant la réactivation des PCNT peuvent être perdues ; aucune garantie de zéro perte. La RTC n'est pas une mémoire non volatile ; en cas de coupure électrique, la récupération dépend de MQTT ou de la FRAM.
+- Le retour arrière automatique couvre les exceptions et le délai contrôlé par la boucle ; un blocage complet de l'interpréteur ou du système peut nécessiter un appui sur EN. Au redémarrage suivant, une version en essai non confirmée est restaurée. Il n'y a pas de watchdog matériel dédié.
+- HTTPS est terminé par le navigateur, pas par l'ESP32. Le transfert LAN et la clé sont en HTTP clair : utiliser uniquement un LAN de confiance, ne jamais exposer le port Web à Internet. Les empreintes SHA-256 contrôlent l'intégrité, mais ne constituent pas une signature cryptographique de l'éditeur. Un navigateur ou un client LAN possédant la clé est autorisé à fournir du code.
+- Pas de mise à jour automatique sans action humaine. Cette OTA concerne uniquement les fichiers applicatifs MicroPython, pas le firmware .bin. Une seule sauvegarde antérieure est conservée ; démarrer la préparation d'une autre installation remplace cette sauvegarde.
+
+### Publication d'une version
+
+Incrémenter PROJECT_VERSION dans app.py. Après commit des sources, exécuter `python3 tools/build_ota_manifest.py HEAD` puis publier ota-manifest.json dans un commit distinct sur esp32-micropython. Le manifeste pointe vers le commit source précédent, jamais vers la branche mutable pour le contenu des fichiers. Pour vérifier le mécanisme hors carte : `python3 tests/test_ota.py`. Sur carte, tester une réinstallation, la coupure pendant le transfert, le retour arrière et la conservation des index avant utilisation en production.
 
 ## V1.3.0 · Personnalisation des quatre compteurs
 
@@ -216,10 +252,10 @@ La navigation pointe vers les mesures, les compteurs, le diagnostic de connexion
 
 | Topic par défaut | Contenu |
 |---|---|
-| JSY-MK-194G/version | 1.3.0, défini par PROJECT_VERSION dans main.py et affiché sur la page |
-| JSY-MK-194G/main_git_blob | 12 premiers caractères du SHA-1 Git de main.py calculé au démarrage ou indisponible |
+| JSY-MK-194G/version | 1.4.0, défini par PROJECT_VERSION dans app.py et affiché sur la page |
+| JSY-MK-194G/main_git_blob | 12 premiers caractères du SHA-1 Git de app.py calculé au démarrage (nom de topic historique) ou indisponible |
 
-Comparer le second message au début de la sortie de `git hash-object source/main.py`. Il identifie uniquement le fichier principal, y compris les fins de ligne. Il ne couvre ni les autres fichiers ni les réglages. Incrémenter PROJECT_VERSION pour chaque nouvelle livraison. Le broker peut conserver ces valeurs quand la carte est hors ligne. Vérifier la connexion séparément.
+Comparer le second message au début de la sortie de `git hash-object source/app.py`. Depuis V1.4.0, il identifie uniquement app.py, y compris les fins de ligne. Il ne couvre ni les autres fichiers ni les réglages. Incrémenter PROJECT_VERSION dans app.py et régénérer le manifeste OTA pour chaque nouvelle livraison. Le broker peut conserver ces valeurs quand la carte est hors ligne. Vérifier la connexion séparément.
 
 ## V1.2 · Tableau de bord et personnalisation des voies JSY
 
