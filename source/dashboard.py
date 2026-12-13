@@ -5,6 +5,7 @@ import channels
 
 class Dashboard:
     def __init__(self, port, key, storage, version=""):
+        self.journal = None
         self.version = version
         self.rows = channels.load()
         self.key = key
@@ -59,6 +60,8 @@ class Dashboard:
         if method == b"GET" and path == b"/state":
             result = dict(rows=self.rows, data=channels.apply(raw, self.rows),
                           mqtt=mqtt, storage=self.storage, version=self.version)
+            if self.journal:
+                result["journal"] = self.journal.diagnostics()
             self.reply(client, "200 OK", json.dumps(result).encode())
             return
         if method != b"POST" or path != b"/channels":

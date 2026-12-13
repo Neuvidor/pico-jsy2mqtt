@@ -28,11 +28,11 @@ class Bus:
         self.image = bytearray(EMPTY)
 
     def readfrom_mem(self, addr, pos, size, addrsize):
-        assert (addr, pos, size, addrsize) == (80, 0, 80, 16)
+        assert (addr, pos, size, addrsize) == (80, 0, len(EMPTY), 16)
         return bytes(self.image)
 
     def writeto_mem(self, addr, pos, data, addrsize):
-        assert addr == 80 and pos in (0, SLOT) and addrsize == 16
+        assert addr == 80 and pos in (0, SLOT, 2*SLOT) and addrsize == 16
         self.image[pos:pos+SLOT] = data
 
 rtc = RTC()
@@ -64,7 +64,8 @@ with patch.dict(sys.modules, {"machine": machine}):
     assert boot().saved == (2, 2, 3, 4)
     machine.I2C.assert_not_called()
     # Corruption de la dernière copie puis de la précédente.
-    rtc.image = rtc.image[:SLOT] + bytes([rtc.image[SLOT] ^ 1]) + rtc.image[SLOT+1:]
+    pos = second.slot*SLOT
+    rtc.image = rtc.image[:pos] + bytes([rtc.image[pos] ^ 1]) + rtc.image[pos+1:]
     assert boot().saved == (1, 2, 3, 4)
     rtc.image = b"x" * 80
     assert not boot().ready and rtc.image == b"x" * 80
@@ -76,4 +77,3 @@ with patch.dict(sys.modules, {"machine": machine}):
     fram.save((2**40, 4, 5, 6))
     assert Journal(storage("fram", 80)).saved == (2**40, 4, 5, 6)
 print("OK - RTC, reprise, sauvegarde par front, secours, CRC et FRAM simulée")
-

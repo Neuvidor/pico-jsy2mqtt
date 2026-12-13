@@ -20,7 +20,7 @@ machine = Mock(Pin=pin)
 machine.UART.return_value = uart
 from index_store import crc, SLOT
 raw = b"P1" + struct.pack("<IQQQQ", 1, 0, 0, 0, 0)
-rtc = [bytes(SLOT) + raw + crc(raw)]
+rtc = [bytes(40) + raw + crc(raw)]
 def rtc_memory(value=None):
     if value is not None:
         rtc[0] = bytes(value)
@@ -93,7 +93,7 @@ import hashlib
 with open("source/main.py", "rb") as source:
     main_bytes = source.read()
 expected = hashlib.sha1(b"blob %d\0" % len(main_bytes) + main_bytes).hexdigest()[:12]
-assert messages[:2] == [(b"JSY-MK-194G/version", b"1.2.5"),
+assert messages[:2] == [(b"JSY-MK-194G/version", b"1.2.6"),
                         (b"JSY-MK-194G/main_git_blob", expected.encode())]
 assert all(call.kwargs.get("retain") for call in client.publish.call_args_list)
 messages = [item for item in messages[2:] if not item[0].endswith(b"/status")]
@@ -104,4 +104,3 @@ assert dict(messages[:13])[b"JSY-MK-194G/ch1_power"] == b"-230"
 assert dict(messages)[b"JSY-MK-194G/ch2_power"] == b"460"
 assert messages[-1] == (b"JSY-MK-194G/ch1_power", b"-220")
 print("OK - UART2, scan, Wi-Fi, MQTT, 13 mesures, signe et déduplication")
-

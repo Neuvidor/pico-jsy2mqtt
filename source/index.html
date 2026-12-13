@@ -92,6 +92,8 @@ canvas{display:block;min-width:0}
 <h2>Mesures électriques <small id="freq"></small></h2>
 <div id="cards"></div>
 <h2 id="meters">Compteurs <small>4 entrées</small></h2><div class="box" id="pulses"></div>
+<details class="box" style="margin-top:12px"><summary>Diagnostic de restauration</summary>
+<div id="recovery" aria-live="polite"></div></details>
 <footer>Sélectionner une voie pour la personnaliser · Courbes sur 60 s</footer>
 </main>
 <dialog id="settings" aria-label="Réglages des voies"><h2>Choisir une voie</h2>
@@ -153,6 +155,12 @@ function render(s){
  for(const [n,k,u,precision] of [['Tension','voltage','V',1],['Courant','current','A',2],['FP','power_factor','',2],[r.positive,'energy_pos','kWh',3],[r.negative,'energy_neg','kWh',3]])
  line(card,n,fmt(get(k),precision)+' '+u)
  });
+ const panel=$('recovery'),j=s.journal;
+ panel.textContent='';
+ if(j){
+  line(panel,'Journal',j.fault?'Écriture en défaut':j.damaged?'Copie endommagée au démarrage':'Séquence '+j.seq);
+  j.states.forEach((state,i)=>line(panel,'Voie '+(i+1),state+(j.pending[i]?' · +'+j.pending[i]+' imp. en attente':'')));
+ }else panel.textContent='Diagnostic indisponible';
  $('pulses').textContent='';
  for(let i=1;i<=4;i++){const k='pulse/'+i+'/';line($('pulses'),'Compteur '+i,d[k+'total']==null?'Attente MQTT':String(d[k+'total']).replace('.',',')+' '+(d[k+'unit']||''))}
 }

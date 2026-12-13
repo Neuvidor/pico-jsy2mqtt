@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.2.5 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.2.6 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -32,6 +32,20 @@ Valider une voie à faible débit puis au débit maximal prévu. Comparer les va
 3. Dans une copie locale de `source/config.py`, renseigner le Wi-Fi 2,4 GHz et le serveur MQTT. Laisser MQTT_USER vide si le serveur accepte les connexions anonymes. Ne jamais publier les identifiants.
 4. Vérifier `from esp32 import PCNT` (API MicroPython v1.27.0). Copier config.py, channels.py, dashboard.py, index.html, index_store.py, restore.py, pulses.py, modbus_lib.py, boot.py puis main.py à la racine de la carte. Redémarrer. La console USB reste accessible sur UART0.
 5. Pour un essai en parallèle du Pico, modifier **MQTT_CLIENT_NAME et MQTT_TOPIC_BASE** sur l’ESP32 et utiliser un JSY distinct. Pour le remplacement, arrêter le Pico avant de reprendre ses paramètres.
+
+## V1.2.6 · Redémarrages successifs et diagnostic
+
+Depuis la V1.2.5, relever les quatre index, vérifier les messages retained et arrêter la boucle. Remplacer ensemble **index_store.py**, **restore.py**, **dashboard.py**, **index.html** et **main.py** puis redémarrer. Conserver config.py, channels.json et pcnt-commissioned.flag. La lecture de l’ancien format de 80 octets est automatique. Le nouveau journal utilise 270 octets. Vérifier la place réservée en FRAM avant migration. La V1.2.5 ne sait pas relire le nouveau format.
+
+Chaque enregistrement contient les quatre bases, les impulsions en attente, les masques de validité et de synchronisation, un identifiant de reprise, une séquence et un CRC16. Une écriture est relue avant validation. Deux enregistrements successifs sont vérifiés avant de publier une reprise. Un redémarrage avant le retour de MQTT conserve les impulsions provisoires séparément. Exemple pour une copie locale de 1 250, une base MQTT de 1 251 et deux nouveaux fronts, la reprise donne 1 253.
+
+Dans **Compteurs**, ouvrir **Diagnostic de restauration** pour voir la séquence ou un défaut du journal, l’état de chaque voie et ses impulsions en attente de rapprochement. Le diagnostic est aussi disponible dans le champ journal de /state. L’état vérifié indique la validation de la base, indépendamment de l’acquittement des publications.
+
+Les valeurs MQTT anormalement longues sont vidées par blocs de 256 octets. Si la taille restante dépasse 65 536 octets ou si la lecture du contenu échoue après identification du topic, le lecteur ferme la session. Au contrôle suivant, il exclut temporairement le topic fautif, puis le retente après un contrôle réussi. Les autres voies peuvent ainsi reprendre. Un en-tête illisible ou une panne réseau peut encore différer toute la reprise.
+
+### Tests reproductibles
+
+Depuis la racine, exécuter `python3 tests/test_stress.py` sans optimisation Python. Le script utilise des mémoires, des compteurs et des échanges MQTT simulés. Il teste la migration, 100 000 fronts et 1 940 redémarrages, 4 320 scénarios d’inversion de bit, 182 interruptions d’écriture, 70 000 acquittements, six coupures MQTT, des messages invalides et le diagnostic HTTP. Les interruptions modélisent une écriture partielle dans un emplacement, avec les autres octets intacts. Le pilote RTC réécrit le bloc entier. Les tests ne garantissent pas la conservation physique de ce bloc pendant une coupure ni le débit maximal sur carte.
 
 ## V1.2.5 · Reprise des index par voie
 
@@ -112,7 +126,7 @@ La navigation pointe vers les mesures, les compteurs, le diagnostic de connexion
 
 | Topic par défaut | Contenu |
 |---|---|
-| JSY-MK-194G/version | 1.2.5, défini par PROJECT_VERSION dans main.py et affiché sur la page |
+| JSY-MK-194G/version | 1.2.6, défini par PROJECT_VERSION dans main.py et affiché sur la page |
 | JSY-MK-194G/main_git_blob | 12 premiers caractères du SHA-1 Git de main.py calculé au démarrage ou indisponible |
 
 Comparer le second message au début de la sortie de `git hash-object source/main.py`. Il identifie uniquement le fichier principal, y compris les fins de ligne. Il ne couvre ni les autres fichiers ni les réglages. Incrémenter PROJECT_VERSION pour chaque nouvelle livraison. Le broker peut conserver ces valeurs quand la carte est hors ligne. Vérifier la connexion séparément.
@@ -153,13 +167,13 @@ Par défaut, `INDEX_STORAGE = "rtc"` réserve la mémoire utilisateur de `machin
 
 Les index bruts restent associés aux positions 1 à 4. Conserver leur ordre. Le poids est réappliqué à tout l’index. Pour 1 L par impulsion, utiliser `"1", "L"` sur la voie concernée. Pour 0,25 L par impulsion, utiliser `"0.25", "L"` : les fractions de litre sont aussi sauvegardées.
 
-Au démarrage, avant le Wi-Fi, lecture du dernier enregistrement valide (deux copies alternées de 40 octets, numéro de séquence et CRC16). Si le plus récent est corrompu, comparaison du précédent avec MQTT avant publication. En l’absence de copie valide, appliquer la procédure V1.2.5 ci-dessus. Réserver toute la zone utilisateur RTC à ce projet.
+Au démarrage, avant le Wi-Fi, lecture du dernier enregistrement valide (trois emplacements de 90 octets, numéro de séquence et CRC16). Si le plus récent est corrompu, comparaison du précédent avec MQTT avant publication. En l’absence de copie valide, appliquer la procédure V1.2.5 ci-dessus. Réserver toute la zone utilisateur RTC à ce projet.
 
 La [mémoire RTC](https://docs.micropython.org/en/v1.27.0/library/machine.RTC.html#machine.RTC.memory) conserve les données après redémarrage logiciel. Ne pas compter sur elle après perte d’alimentation, sous-tension ou reset matériel. Pour tester, noter les quatre index, attendre la sauvegarde puis lancer `import machine; machine.soft_reset()` depuis la console série normale. Vérifier les valeurs restaurées puis envoyer une impulsion supplémentaire.
 
 ### Option future FRAM
 
-Le pilote MB85RC256V utilise I²C0 (SDA 21, SCL 22, adresse configurable 0x50, octets 0 à 79 réservés). Ne sélectionner `"fram"` qu’après installation et vérification du module. Une FRAM vierge reprend les données RTC disponibles au démarrage. Il n’y a pas de synchronisation continue entre supports. Si la FRAM est inaccessible au démarrage, la carte revient sur RTC. Vérifier les index avant tout changement de support ou retour de la FRAM. Relever les index avant de couper le courant pour installer la FRAM. Pour initialiser une FRAM vierge, arrêter la boucle puis utiliser en console :
+Le pilote MB85RC256V utilise I²C0 (SDA 21, SCL 22, adresse configurable 0x50, octets 0 à 269 réservés). Ne sélectionner `"fram"` qu’après installation et vérification du module. Une FRAM vierge reprend les données RTC disponibles au démarrage. Il n’y a pas de synchronisation continue entre supports. Si la FRAM est inaccessible au démarrage, la carte revient sur RTC. Vérifier les index avant tout changement de support ou retour de la FRAM. Relever les index avant de couper le courant pour installer la FRAM. Pour initialiser une FRAM vierge, arrêter la boucle puis utiliser en console :
 
 ```python
 from index_store import Journal, storage
@@ -213,7 +227,7 @@ Adaptation de [la passerelle Aldes](https://github.com/Neuvidor/Open-connect-box
 
 ### Essais
 
-Depuis la racine, lancer `python3 tests/test_regression.py`, `python3 tests/test_modbus.py`, `python3 tests/test_port.py`, `python3 tests/test_network.py`, `python3 tests/test_pulses.py`, `python3 tests/test_index_store.py`, `python3 tests/test_restore.py` et `python3 tests/test_commission.py`. Ces simulations utilisent des doublures du matériel et du réseau. Sur carte, couper puis rétablir séparément le point d’accès et le broker de test. Vérifier la reprise des 25 topics de mesure et des deux topics de version, des trois disponibilités et la stabilité au repos pendant plusieurs cycles de ping.
+Depuis la racine, lancer `python3 tests/test_stress.py`, `python3 tests/test_regression.py`, `python3 tests/test_modbus.py`, `python3 tests/test_port.py`, `python3 tests/test_network.py`, `python3 tests/test_pulses.py`, `python3 tests/test_index_store.py`, `python3 tests/test_restore.py` et `python3 tests/test_commission.py`. Ces simulations utilisent des doublures du matériel et du réseau. Sur carte, couper puis rétablir séparément le point d’accès et le broker de test. Vérifier la reprise des 25 topics de mesure et des deux topics de version, des trois disponibilités et la stabilité au repos pendant plusieurs cycles de ping.
 
 ## Comportement de la LED
 
@@ -231,4 +245,3 @@ Projet open-source sous licence MIT.
 ## 👤 Auteur
 
 Neuvidor
-

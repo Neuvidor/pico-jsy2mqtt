@@ -27,7 +27,7 @@ def subscribe(sock, pid, topics):
         raise OSError("Souscription MQTT incomplète")
 
 
-def packet(sock, limit):
+def packet(sock, limit, start, journal, filters):
     op = read_exact(sock, 1)[0]
     size = 0
     for shift in (0, 7, 14, 21):
@@ -38,7 +38,30 @@ def packet(sock, limit):
     else:
         raise ValueError("Longueur MQTT invalide")
     if size > limit:
-        raise ValueError("Réponse trop longue")
+        # Garder le topic et vider le contenu sans allouer la taille du message.
+        if op not in (0x30, 0x31):
+            raise ValueError("Réponse hors limite")
+        header = read_exact(sock, 2)
+        n = struct.unpack(">H", header)[0]
+        if n > min(limit, size-2):
+            raise ValueError("Topic hors limite")
+        topic = read_exact(sock, n)
+        # Une trame excessive ne doit pas immobiliser la boucle principale.
+        # Fermer cette session et écarter ce topic au prochain contrôle.
+        if topic in filters:
+            journal.protect()
+            journal.skip.add(topic)
+        if size > 65536:
+            raise ValueError("Message MQTT trop long")
+        remaining = size - 2 - n
+        while remaining:
+            if time.ticks_diff(time.ticks_ms(), start) >= 5000:
+                raise OSError("Délai de lecture dépassé")
+            chunk = min(256, remaining)
+            read_exact(sock, chunk)
+            remaining -= chunk
+        journal.skip.discard(topic)
+        return op, header + topic
     return op, read_exact(sock, size) if size else b""
 
 
@@ -48,18 +71,23 @@ def read_counts(sock, prefix, journal, version):
     revisions = [(prefix + "/pulse/%d/revision" % i).encode() for i in range(1, 5)]
     probe = (prefix + "/version").encode()
     sock.settimeout(2)
-    subscribe(sock, 1, topics + revisions)
+    filters = topics + revisions
+    requested = [t for t in filters if t not in journal.skip]
+    if not requested:
+        journal.skip.clear()
+        return (False,)*4
+    subscribe(sock, 1, requested)
     start = time.ticks_ms()
     values = [None]*8
-    seen = set()
+    seen = set(i for i,t in enumerate(filters) if t in journal.skip)
     numbers = [None]*4
     ack = probe_ack = verified = ping = False
     for _ in range(20):
         if time.ticks_diff(time.ticks_ms(), start) >= 5000:
             break
-        op, message = packet(sock, len(topics[0])+128)
+        op, message = packet(sock, len(topics[0])+128, start, journal, filters)
         if op == 0x90:
-            if not ack and message == b"\0\1" + bytes(8):
+            if not ack and message == b"\0\1" + bytes(len(requested)):
                 ack = True
                 if len(seen) < 8:
                     subscribe(sock, 2, [probe])
@@ -113,6 +141,7 @@ def read_counts(sock, prefix, journal, version):
 
 
 def reconcile(values, seen, numbers, journal):
+    journal.skip.clear()
     result = []
     for i in range(4):
         if not journal.checked & (1 << i) and numbers[i] is not None and values[i+4] is not None:
@@ -136,6 +165,9 @@ def recover(reader, prefix, journal, version):
         print("Index absolus, masque", journal.mask)
     except Exception as error:
         journal.empty_since = None
+        for i in range(4):
+            if not journal.checked & (1<<i):
+                journal.notes[i] = "Reprise différée"
         print("Restauration différée", error)
     finally:
         sock = getattr(reader, "sock", None)
@@ -144,4 +176,3 @@ def recover(reader, prefix, journal, version):
                 sock.close()
             except OSError:
                 pass
-

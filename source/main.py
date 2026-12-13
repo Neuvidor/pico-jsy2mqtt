@@ -6,7 +6,7 @@ from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
-PROJECT_VERSION = "1.2.5"
+PROJECT_VERSION = "1.2.6"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 
@@ -330,6 +330,7 @@ def main():
         from dashboard import Dashboard
         try:
             web = Dashboard(WEB_PORT, WEB_EDIT_KEY, "rtc" if isinstance(journal.backend, RTCStorage) else "fram", PROJECT_VERSION)
+            web.journal = journal
         except OSError as error:
             print("Serveur Web indisponible", error)
     supervise(wlan, modbus, counters, web, journal)
@@ -337,4 +338,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

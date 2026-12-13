@@ -1,12 +1,12 @@
-"""Journal de quatre index. Deux emplacements fixes, sans écriture flash."""
+"""Journal de quatre index. Trois emplacements fixes, sans écriture flash."""
 import struct
 import os
 
 MARKER = "pcnt-commissioned.flag"
 FULL = 15
 
-SLOT = 40  # signature, séquence, 4 entiers de 64 bits, CRC16
-EMPTY = bytes(SLOT * 2)
+SLOT = 90  # signature, masques, séquence, bases, deltas, identifiant, CRC16
+EMPTY = bytes(SLOT * 3)
 
 
 class RTCStorage:
@@ -17,6 +17,8 @@ class RTCStorage:
     def read(self):
         image = self.rtc.memory()
         # Zone exclusivement réservée aux index. Une copie tronquée est invalide.
+        if len(image) == 80:  # V1.2.5
+            return bytes(image) + EMPTY[80:]
         self.truncated = bool(image) and len(image) != len(EMPTY)
         return image if len(image) == len(EMPTY) else EMPTY
 
@@ -58,13 +60,21 @@ def crc(raw):
     return struct.pack("<H", value)
 
 
-def decode(record):
-    if len(record) != SLOT or crc(record[:-2]) != record[-2:]:
+def legacy(record):
+    if len(record) != 40 or crc(record[:-2]) != record[-2:]:
         return None
     if record[:2] not in (b"P0", b"P1") and not (record[0] == 80 and 65 <= record[1] <= 78):
         return None
     mask = FULL if record[:2] == b"P1" else (0 if record[:2] == b"P0" else record[1]-64)
     return struct.unpack("<IQQQQ", record[2:-2]) + (mask,)
+
+
+def decode(record):
+    if (len(record) != SLOT or record[:2] != b"J6" or record[2] > FULL
+            or record[3] & ~record[2] or crc(record[:-2]) != record[-2:]):
+        return None
+    data = struct.unpack("<IQQQQQQQQ", record[4:72])
+    return data[0], data[1:5], data[5:], record[2], record[3], record[72:88]
 
 
 def marker_exists():
@@ -83,29 +93,41 @@ class Journal:
         image = backend.read()
         if len(image) != len(EMPTY):
             raise ValueError("Mémoire des index incompatible")
-        a, b = decode(image[:SLOT]), decode(image[SLOT:])
-        if a and b:
-            last = b if (b[0] - a[0]) & 0xffffffff == 1 else a
-        else:
-            last = a or b
+        last = None
+        self.slot = 0
+        self.damaged = False
+        for i in range(3):
+            block = image[i*SLOT:(i+1)*SLOT]
+            entry = decode(block)
+            if entry:
+                if last is None or 0 < ((entry[0]-last[0]) & 0xffffffff) < 0x80000000:
+                    last, self.slot = entry, i
+            elif block not in (bytes(SLOT), b"\xff"*SLOT):
+                self.damaged = True
+        zero = (0,)*4
         if last is None:
-            print("Aucun index local valide, attente MQTT")
-            last = (0, 0, 0, 0, 0, False)
-        self.seq, self.saved, self.mask = last[0], last[1:5], int(last[5])
-        # Une ancienne copie provisoire après corruption peut déjà être
-        # incluse dans MQTT. Ne jamais la rejouer sans preuve.
-        self.damaged = any(not valid and block not in (bytes(SLOT), b"\xff"*SLOT)
-                           for valid, block in ((a, image[:SLOT]), (b, image[SLOT:])))
-        if self.damaged:
-            self.saved = tuple(v if self.mask & (1 << i) else 0
-                               for i, v in enumerate(self.saved))
-        self.start = self.saved
+            # La première écriture utilise le deuxième emplacement et conserve les 80 octets historiques.
+            a, b = legacy(image[:40]), legacy(image[40:80])
+            old = b if b and (not a or (b[0]-a[0]) & 0xffffffff == 1) else a
+            if old:
+                mask = old[5]
+                self.damaged = any(not v and block not in (bytes(40), b"\xff"*40)
+                                   for v,block in ((a,image[:40]),(b,image[40:80])))
+                bases = tuple(old[i+1] if mask & (1<<i) else 0 for i in range(4))
+                pending = tuple(0 if self.damaged else old[i+1]-bases[i] for i in range(4))
+                last = (old[0], bases, pending, mask, 0, bytes(16))
+            else:
+                last = (0, zero, zero, 0, 0, bytes(16))
+        self.seq, self.start, pending, self.mask, self.previous_checked, self.token = last
+        self.saved = tuple(x+y for x,y in zip(self.start,pending))
+        self.skip = set()
+        self.notes = ["Attente MQTT"]*4
+        self.fault = False
         self.checked = 0
         self.operations = [None]*4
         self.revisions = [(0, None)]*4
         self.empty_since = None
-        damaged = not (a or b) and image not in (EMPTY, b"\xff"*len(EMPTY))
-        self.protected = bool(self.mask or self.damaged or damaged or getattr(backend, "truncated", False))
+        self.protected = bool(self.mask or self.damaged or getattr(backend, "truncated", False))
         self.marked = False
         self.busy = False
 
@@ -141,15 +163,32 @@ class Journal:
             # Sauvegarder la base locale avant toute publication.
             self.restore((0, 0, 0, 0))
 
-    def save(self, counts, mask=FULL, force=False):
+    def save(self, counts, mask=FULL, force=False, checked=None, token=None):
         if not force and counts == self.saved and self.mask == mask:
             return
+        if checked is None:
+            checked = mask
+        if token is None:
+            token = self.token
+        bases = tuple(n if checked & (1<<i) else self.start[i] for i,n in enumerate(counts))
+        deltas = tuple(n-b for n,b in zip(counts,bases))
         seq = (self.seq + 1) & 0xffffffff
-        # P0 : deltas, P1 : quatre index absolus, PA..PN : masque partiel.
-        tag = b"P1" if mask == FULL else (b"P0" if not mask else bytes((80, 64+mask)))
-        raw = tag + struct.pack("<IQQQQ", seq, *counts)
-        self.backend.write_slot(seq & 1, raw + crc(raw))
-        self.seq, self.saved, self.mask = seq, counts, mask
+        raw = bytes((74,54,mask,checked)) + struct.pack("<IQQQQQQQQ", seq, *(bases+deltas)) + token
+        slot = (self.slot+1)%3
+        record = raw + crc(raw)
+        self.backend.write_slot(slot, record)
+        if self.backend.read()[slot*SLOT:(slot+1)*SLOT] != record:
+            self.fault = True
+            raise OSError("Journal non confirmé")
+        self.slot, self.seq, self.saved, self.mask = slot, seq, counts, mask
+        self.token = token
+        self.fault = False
+
+    def diagnostics(self):
+        return dict(states=self.notes, damaged=self.damaged, fault=self.fault,
+                    seq=self.seq, checked=self.checked, previous=self.previous_checked,
+                    pending=[0 if self.checked & (1<<i) else self.saved[i]-self.start[i]
+                             for i in range(4)])
 
     def revision(self, i, count):
         # La même valeur est rejouée avec le même numéro après perte du PUBACK.
@@ -171,7 +210,10 @@ class Journal:
         offsets = [0]*4
         for i, value in enumerate(counts):
             bit = 1 << i
-            if checked & bit or value is False:
+            if checked & bit:
+                continue
+            if value is False:
+                self.notes[i] = "Index MQTT invalide"
                 continue
             if value is None:
                 # Aucune donnée distante : ne pas publier une copie de secours suspecte.
@@ -183,29 +225,26 @@ class Journal:
             mask |= bit
         if checked == self.checked:
             return
-        operation = os.urandom(16)
+        operation = self.token if self.token != bytes(16) and not self.checked else os.urandom(16)
         old_mask, old_saved = self.mask, self.saved
         self.busy = True
         try:
             totals = tuple(c.count() + v for c, v in zip(self.counters, offsets))
             if any(v >= 1 << 64 for v in totals):
                 raise ValueError("Dépassement d'index")
-            # Les deux copies doivent contenir les bases absolues AVANT envoi.
-            # En cas d'échec de la 2e écriture, aucun offset n'est appliqué en RAM.
+            # Une écriture incomplète laisse la dernière copie intacte.
+            # Vérifier aussi la seconde copie avant toute publication.
             for _ in range(2):
-                self.save(totals, mask, force=True)
-            image = self.backend.read()
-            for block in (image[:SLOT], image[SLOT:]):
-                record = decode(block)
-                if not record or record[1:5] != totals or record[5] != mask:
-                    raise OSError("Journal non confirmé")
+                self.save(totals, mask, force=True, checked=checked, token=operation)
             for i, c in enumerate(self.counters):
                 c.offset += offsets[i]
                 if (checked ^ self.checked) & (1 << i):
                     self.operations[i] = operation
+                    self.notes[i] = "Base locale" if counts[i] is None else "Index vérifié"
             self.checked = checked
             self.protected = True
         except Exception:
+            self.fault = True
             self.mask, self.saved = old_mask, old_saved
             raise
         finally:
@@ -218,8 +257,9 @@ class Journal:
             return
         self.busy = True
         try:
-            self.save(tuple(c.count() for c in self.counters), self.mask)
+            self.save(tuple(c.count() for c in self.counters), self.mask, checked=self.checked)
         except OSError as error:
+            self.fault = True
             print("Sauvegarde des index à réessayer", error)
         finally:
             self.busy = False
@@ -227,6 +267,8 @@ class Journal:
     def attach(self, counters):
         from machine import Pin, Timer
         self.counters = counters
+        if self.token == bytes(16) or self.previous_checked:
+            self.token = os.urandom(16)
         for c, restored in zip(counters, self.saved):
             c.base += restored
         for c in counters:
@@ -249,13 +291,14 @@ def startup_journal(kind, address):
         return Journal(storage("rtc", address))
     rtc = Journal(storage("rtc", address))
     # Les index absolus sont monotones. Deux deltas ne doivent pas être sommés.
-    merged = []
-    for i in range(4):
-        bit = 1 << i
-        known = [j.saved[i] for j in (fram, rtc) if j.mask & bit]
-        merged.append(max(known) if known else max(fram.saved[i], rtc.saved[i]))
     if rtc.mask or any(rtc.saved):
-        fram.save(tuple(merged), fram.mask | rtc.mask)
-        fram.start = fram.saved
+        bases = tuple(max(x,y) for x,y in zip(fram.start,rtc.start))
+        merged = []
+        for i,base in enumerate(bases):
+            # Ne jamais ajouter deux copies du même delta.
+            merged.append(base + max(j.saved[i]-j.start[i] for j in (fram,rtc)
+                                     if j.start[i] == base))
+        fram.start = bases
+        fram.save(tuple(merged), fram.mask | rtc.mask, force=True, checked=0)
         fram.protected = fram.protected or rtc.protected
     return fram

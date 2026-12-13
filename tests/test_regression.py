@@ -5,7 +5,7 @@ from index_store import SLOT
 
 def corrupt_latest(mem, journal):
     image = bytearray(mem.image)
-    image[(journal.seq % 2 + 1)*SLOT - 1] ^= 1
+    image[(journal.slot + 1)*SLOT - 1] ^= 1
     mem.image = bytes(image)
 
 
@@ -61,7 +61,7 @@ def test_reconcile():
     j.counters[2].hw.value.return_value = 2
     # Une révision a été acquittée juste avant la perte de la session.
     responses = ACK+frame(1, 38)+frame(2, "err")+frame(3, 1250)+revision(3, 1251)+probe+pong
-    restore.recover(reader(responses), "JSY-MK-194G", j, "1.2.5")
+    restore.recover(reader(responses), "JSY-MK-194G", j, "1.2.6")
     assert j.checked == 13 and j.saved == (42,5,1253,9)
     assert j.revision(2, 1253) == 8
     assert j.revision(2, 1253) == 8
