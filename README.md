@@ -13,17 +13,78 @@ Exemple pour quatre GIOANOLA USLF-20 à contact sec (1 impulsion par litre), un 
 
 **Sécurité** — Faire réaliser la partie secteur par un électricien qualifié après consignation de toutes les sources et vérification de l’absence de tension. Ne jamais ouvrir le secondaire d’un tore de courant lorsque son primaire est parcouru par un courant.
 
-### Proposition d’anti-rebond RC pour les quatre GIOANOLA
+### Filtrage anti-rebond des quatre GIOANOLA
 
-[Schéma PDF](docs/cablage/Antirebond-GIOANOLA.pdf) · [Schéma PNG](docs/cablage/Antirebond-GIOANOLA.png)
+**Choix conseillé : 3 composants par voie.** Les trois variantes ci-dessous sont compatibles avec les GPIO25, 26, 27 et 32 et le comptage PCNT sur front descendant (rappel interne activé, filtre de 1 023 cycles à 80 MHz, soit 12,79 µs). Le PCNT seul ne filtre pas les rebonds mécaniques de plusieurs millisecondes.
 
-**Option à tester sur les contacts Reed réels.** Ce montage remplace le raccordement direct des contacts au GPIO dans le schéma général. Répéter le filtre près de l’ESP32 sur chaque entrée (GPIO25, 26, 27 et 32).
+#### Câblage par voie
 
-- Relier chaque GPIO au 3,3 V par une résistance de 10 kΩ. Conserver le rappel interne et le comptage sur front descendant.
-- Relier le GPIO au premier fil du contact par une résistance de 1 kΩ et le second fil au GND.
-- Placer un condensateur électrolytique de 4,7 µF / 50 V entre le GPIO (+) et le GND (−). Seuls les rails 3,3 V et GND sont communs aux quatre filtres.
+```text
+         +3,3 V
+            |
+           R1 (facultative)
+            |
+            +----- R2 -----+------ GPIO ESP32
+            |              |
+         Contact         C1 (+)
+           Reed            |
+            |             GND
+           GND
+```
 
-Valider une voie à faible débit puis au débit maximal prévu. Comparer les variations de l’index mécanique et du compteur PCNT (1 impulsion par litre). Vérifier l’absence de doubles comptages et d’impulsions manquées avant de généraliser le montage.
+C2, si présent, se branche en parallèle de C1 entre GPIO et GND. Le signe + de C1 électrolytique va au GPIO. En variante 2 composants, supprimer R1 (laisser la branche vers 3,3 V ouverte) : le rappel interne de l'ESP32 assure la polarisation. Répéter le montage pour chaque entrée ; seuls les rails d'alimentation sont communs.
+
+| Composant | 2 composants | 3 composants (conseillé) | 4 composants |
+|---|---:|---:|---:|
+| R1, rappel externe | — | 3,3 kΩ | 3,3 kΩ |
+| R2, série | 2,2 kΩ | 2,2 kΩ | 2,2 kΩ |
+| C1, électrolytique | 2,2 µF | 4,7 µF | 4,7 µF |
+| C2, céramique 104 | — | — | 100 nF |
+| Total pour 4 voies | 8 | 12 | 16 |
+
+R2 limite le courant de décharge de C1 dans le Reed (environ 1,5 mA initialement, hors courant de R1). R1 abaisse l'impédance de la ligne et accélère le réarmement ; C1 filtre les rebonds ; C2 améliore potentiellement le filtrage HF.
+
+#### Performances nominales
+
+À 3,3 V, rappel interne typique de 45 kΩ, contact idéal, condensateurs idéaux. Seuils garantis ESP32 : état bas ≤ 0,825 V et haut ≥ 2,475 V ([fiche Espressif, §5.3](https://documentation.espressif.com/ESP32_datasheet_en.pdf)). Les temps ci-dessous partent d'un état stabilisé.
+
+| Paramètre | 2 comp. | 3 comp. | 4 comp. |
+|---|---:|---:|---:|
+| Courant Reed fermé | 0,070 mA | 1,070 mA | 1,070 mA |
+| Tension GPIO basse | 0,154 V | 0,154 V | 0,154 V |
+| Constante RC à la fermeture | 4,61 ms | 9,86 ms | 10,07 ms |
+| Constante RC à l'ouverture | 99,0 ms | 23,0 ms | 23,5 ms |
+| Temps vers état bas garanti | 7,1 ms | 15,2 ms | 15,6 ms |
+| Temps vers état haut garanti | 132,5 ms | 30,8 ms | 31,5 ms |
+
+La variante 3 offre un courant permanent environ 15 fois supérieur, une constante RC à la fermeture 2,14 fois supérieure et un réarmement 4,3 fois plus rapide que la variante 2. La variante 4 n'augmente la capacité et les constantes RC que de 2,13 % par rapport à la variante 3. Ces délais ne sont pas des durées de rejet garanties : le seuil réel de commutation, les tolérances et les rebonds successifs interviennent.
+
+#### Atténuation des parasites sur le câble
+
+Atténuation positive en dB entre le nœud du contact (avant R2, tension parasite imposée) et le GPIO. Modèle illustratif non idéal : ESR/ESL de C1 = 2 Ω/20 nH, C2 = 0,1 Ω/10 nH. Valeurs supposées, non mesurées ; câblage, protections d'entrée et couplages directs non modélisés.
+
+| Fréquence | 2 comp. | 3 comp. | 4 comp. |
+|---|---:|---:|---:|
+| 50 Hz | 5,3 dB | 10,7 dB | 10,8 dB |
+| 1 kHz | 29,7 dB | 36,3 dB | 36,4 dB |
+| 10 kHz | 49,4 dB | 55,0 dB | 55,2 dB |
+| 100 kHz | 60,3 dB | 60,7 dB | 61,0 dB |
+| 1 MHz | 60,8 dB | 60,8 dB | 65,2 dB |
+| 10 MHz | 59,4 dB | 59,4 dB | 74,5 dB |
+
+Calcul reproductible : Z(C) = ESR + j(2πf·ESL − 1/(2πf·C)) ; Y = 1/45 000 + 1/Z(C1) [+ 1/Z(C2)] ; atténuation = 20·log10(|1 + 2 200·Y|). R1 charge la source du parasite mais n'intervient pas dans ce transfert à tension imposée. Avec des condensateurs idéaux, l'ajout de C2 ne peut apporter que 0,18 dB de gain asymptotique ; son intérêt HF réel dépend des parasites des composants.
+
+- **2 composants** : montage minimal, adapté à une liaison peu perturbée après validation ; rappel interne faible, réarmement lent.
+- **3 composants** : compromis recommandé ; à 1 kHz, environ 6,6 dB de gain sur la variante 2 (15,4 mV contre 32,8 mV au GPIO pour 1 V injecté).
+- **4 composants** : option HF ; dans ce modèle, gain supplémentaire de 4,4 dB à 1 MHz (0,55 contre 0,91 mV) et 15,1 dB à 10 MHz (0,19 contre 1,07 mV), soit environ 40 % et 82 % de réduction d'amplitude. Aucun gain CEM global garanti.
+
+#### Mise en service
+
+Installer les filtres près de l'ESP32, utiliser une paire torsadée par contact et éloigner les câbles de mesure du secteur. Ne jamais injecter de tension externe sur le GPIO. Vérifier la durée réelle des états ouvert/fermé et les rebonds du Reed à l'oscilloscope si possible. Comparer les index PCNT et mécaniques à très faible débit, au débit maximal prévu et sans débit avec les équipements électriques en fonctionnement ; vérifier l'absence de doubles comptages ou d'impulsions perdues. Tester aussi le démarrage contact ouvert et fermé. Si des erreurs persistent malgré le câblage, envisager un conditionnement à hystérésis (trigger de Schmitt) et adapter le front PCNT si nécessaire.
+
+Ces variantes sont des propositions calculées, non qualifiées sur le matériel réel. La durée minimale des impulsions et les caractéristiques exactes des condensateurs doivent être vérifiées. Aucune modification du firmware nécessaire pour les trois variantes passives.
+
+Ancien montage 10 kΩ / 1 kΩ / 4,7 µF, conservé pour référence : [PDF](docs/cablage/Antirebond-GIOANOLA.pdf) · [PNG](docs/cablage/Antirebond-GIOANOLA.png). Ces dessins ne représentent pas les nouvelles variantes.
 
 ## Installation
 
