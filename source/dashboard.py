@@ -2,6 +2,7 @@ import socket
 import json
 import channels
 import meters
+import ota
 
 
 class Dashboard:
@@ -11,6 +12,7 @@ class Dashboard:
         self.rows = channels.load()
         self.meter_rows = meters.load()
         self.key = key
+        self.ota = ota.Manager(version) if version else None
         self.storage = storage
         self.server = socket.socket()
         self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -68,11 +70,14 @@ class Dashboard:
                 result["data"] = meters.apply(result["data"], meter_rows)
                 result["meter_counts"] = [str(raw["pulse/%d/count" % (i+1)])
                     if "pulse/%d/count" % (i+1) in raw else None for i in range(4)]
+            manager = getattr(self, "ota", None)
+            if manager is not None:
+                result["ota"] = manager.status()
             if self.journal:
                 result["journal"] = self.journal.diagnostics()
             self.reply(client, "200 OK", json.dumps(result).encode())
             return
-        if method != b"POST" or path not in (b"/channels", b"/meters"):
+        if method != b"POST" or path not in (b"/channels", b"/meters", b"/ota"):
             return self.reply(client, "404 Not Found", b"{}")
         headers = {}
         for line in lines[1:]:
@@ -90,6 +95,14 @@ class Dashboard:
         if len(body) != size:
             raise ValueError()
         request = json.loads(body.decode())
+        if path == b"/ota":
+            if self.ota is None:
+                return self.reply(client, "404 Not Found", b"{}")
+            try:
+                result = self.ota.handle(request, mqtt, self.journal)
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                return self.reply(client, "400 Bad Request", json.dumps({"error": str(error)[:160]}).encode())
+            return self.reply(client, "200 OK", json.dumps(result).encode())
         if path == b"/meters":
             rows = meters.edit(self.meter_rows, request)
             if rows is None:
