@@ -203,7 +203,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
     import channels
     import meters
     rows = None if web else channels.load()
-    meter_rows = meters.load() if counters and not web else None
+    meter_rows = meters.load(False) if counters and not web else None
     client = None
     failures = 0
     last_values = {}
