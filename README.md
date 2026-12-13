@@ -2,6 +2,17 @@
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
+## Câblage de l’ESP32, des quatre GIOANOLA et du JSY
+
+[Schéma complet et contrôles de mise en service (PDF, 3 pages)](docs/cablage/ESP32-GIOANOLA-JSY.pdf)
+
+Exemple pour quatre GIOANOLA USLF-20 à contact sec (1 impulsion par litre), un ESP32 HW-394 et un JSY-MK-194G. Suivre les marquages des bornes sur chaque appareil. Les dessins indiquent les connexions électriques, sans reproduire la disposition physique des broches.
+
+- [Alimentation USB-C, UART et quatre contacts Reed](docs/cablage/ESP32-cablage.png)
+- [Référence 230 V et transformateurs de courant CT1 et CT2](docs/cablage/JSY-mesure.png)
+
+**Sécurité** — Faire réaliser la partie secteur par un électricien qualifié après consignation de toutes les sources et vérification de l’absence de tension. Ne jamais ouvrir le secondaire d’un tore de courant lorsque son primaire est parcouru par un courant.
+
 ## Installation
 
 1. Installer le firmware [MicroPython ESP32_GENERIC](https://micropython.org/download/ESP32_GENERIC/) via USB-C. Sauvegarder au préalable les fichiers présents sur la carte.
