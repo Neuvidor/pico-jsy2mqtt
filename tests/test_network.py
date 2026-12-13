@@ -45,7 +45,7 @@ wlan = scenario([sample, sample, Done()], [first, second],
                 [True, False, False, True, True, True])
 wlan.connect.assert_called_once()
 for connection in (first, second):
-    connection.publish.assert_any_call(b"JSY-MK-194G/system/version", b"1.5.0", retain=True)
+    connection.publish.assert_any_call(b"JSY-MK-194G/system/version", b"1.5.1", retain=True)
     connection.publish.assert_any_call(b"JSY-MK-194G/system/git_blob", app["MAIN_BLOB"].encode(), retain=True)
 first.sock.close.assert_called_once()
 assert first.publish.call_count == second.publish.call_count == 19
@@ -90,7 +90,7 @@ online = wire(Mock())
 online.sock.read.return_value = b"\xd0\x00"
 scenario([None, Done()], clients + [online], [False]*13 + [True]*20, [pulse])
 machine.reset.assert_not_called()
-online.publish.assert_any_call(b"JSY-MK-194G/pulse/1/count", b"42", retain=True, qos=1)
+online.publish.assert_any_call(b"JSY-MK-194G/pulse/1/raw_count", b"42", retain=True, qos=1)
 print("OK - reprise réseau avec index, même sans JSY")
 
 metadata_error = Mock()
@@ -110,7 +110,7 @@ def payloads(key):
             if c.args[0] == ("JSY-MK-194G/"+key).encode()]
 assert payloads("system/status") == [b"online"]
 assert payloads("electricity/status") == [b"online", b"offline", b"online"]
-assert payloads("pulse/1/count") == [b"42"]
+assert payloads("pulse/1/raw_count") == [b"42"]
 assert payloads("electricity/1/power") == [b"42", b"42"]
 assert payloads("electricity/frequency") == [b"50", b"50"]
 assert all(c.kwargs.get("retain") for c in client.publish.call_args_list)
@@ -147,7 +147,7 @@ def sample_cold():
         journal.counters[2].hw.value.return_value = 2
     if bus.read_data.call_count == 2:
         assert journal.ready
-        assert all(not c.args[0].endswith(b"/count") for c in first.publish.call_args_list)
+        assert all(not c.args[0].endswith(b"/raw_count") for c in first.publish.call_args_list)
     if bus.read_data.call_count > 3:
         raise Done()
     return {"frequency": 50}
@@ -161,8 +161,8 @@ assert payloads("pulse/status") == [b"offline", b"online"]
 assert payloads("pulse/3/status") == [b"offline", b"online"]
 assert payloads("electricity/frequency") == [b"50"]
 for client in (first, second):
-    assert payloads("pulse/3/count") == [b"1252"]
-    assert payloads("pulse/3/total") == [b"313.00"]
+    assert payloads("pulse/3/raw_count") == [b"1252"]
+    assert payloads("pulse/3/value") == [b"313.00"]
 print("OK - aucun zéro provisoire, reprise après 30 s, aucune double addition")
 
 # Mise en service complète avec un broker vide, sans initialisation manuelle.
@@ -187,7 +187,7 @@ with patch("time.ticks_diff", lambda a,b: a-b, create=True):
 assert payloads("pulse/status") == [b"offline", b"online"]
 assert payloads("pulse/3/status") == [b"offline", b"online"]
 for i in range(1,5):
-    assert payloads("pulse/%d/count" % i) == [b"0"]
+    assert payloads("pulse/%d/raw_count" % i) == [b"0"]
 assert os.path.exists(index_store.MARKER)
 print("OK - quatre topics count créés une seule fois en retained")
 
@@ -222,7 +222,7 @@ except Done:
     pass
 assert payloads("pulse/1/status") == [b"online"]
 assert payloads("pulse/3/status") == [b"offline"]
-assert not payloads("pulse/3/count") and payloads("pulse/1/count") == [b"21"]
+assert not payloads("pulse/3/raw_count") and payloads("pulse/1/raw_count") == [b"21"]
 assert payloads("pulse/1/revision")[0].startswith(b"1:21:")
 print("OK - QoS 1, PUBACK invalides, révisions et disponibilités indépendantes")
 
@@ -256,5 +256,7 @@ assert client.publish.call_count == 16
 assert payloads("system/wifi_rssi") == [b"-62", b"-63"]
 assert all(c.kwargs.get("retain") for c in client.publish.call_args_list)
 assert app["mqtt_suffix"]("pulse/3/revision") == "pulse/3/revision"
-assert app["mqtt_suffix"]("pulse/3/count") == "pulse/3/count"
+assert app["mqtt_suffix"]("pulse/3/count") == "pulse/3/raw_count"
 print("OK - métadonnées distinctes, déduplication et arborescence V1.5")
+
+assert app["mqtt_suffix"]("pulse/3/total") == "pulse/3/value"

@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.5.0 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.5.1 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -85,6 +85,20 @@ Installer les filtres près de l'ESP32, utiliser une paire torsadée par contact
 Ces variantes sont des propositions calculées, non qualifiées sur le matériel réel. La durée minimale des impulsions et les caractéristiques exactes des condensateurs doivent être vérifiées. Aucune modification du firmware nécessaire pour les trois variantes passives.
 
 Ancien montage 10 kΩ / 1 kΩ / 4,7 µF, conservé pour référence : [PDF](docs/cablage/Antirebond-GIOANOLA.pdf) · [PNG](docs/cablage/Antirebond-GIOANOLA.png). Ces dessins ne représentent pas les nouvelles variantes.
+
+## V1.5.1 · Noms des index d'impulsions
+
+Les 51 topics restent disponibles. Seuls huit chemins publics changent (quatre compteurs) :
+
+- `pulse/N/count` devient `pulse/N/raw_count` : nombre brut entier d'impulsions.
+- `pulse/N/total` devient `pulse/N/value` : index converti avec le coefficient, dans l'unité publiée.
+
+Exemple : raw_count = 1250, factor = 0.25, value = 312.50, unit = L.
+Les clés internes et le journal ne changent pas. QoS 1, retained et ordre revision → raw_count → value sont conservés. Le client de restauration lit les 4 raw_count, les 4 revision, les 4 anciens count et system/version. Autoriser ces lectures dans les ACL. Si raw_count est absent, l'ancien count est utilisé ; si présent, il prime sur count, même s'il est invalide. La révision reste une seconde source de restauration, sans changement de format. Aucun ancien total n'est lu.
+
+Avant OTA : relever les quatre index, conserver le préfixe et les fichiers locaux, arrêter le débit. Adapter les consommateurs. Après validation, les 8 anciens retained count/total peuvent être effacés individuellement (payload vide retained), jamais les nouvelles valeurs ni revision. Ils ne sont plus publiés en V1.5.1. En cas de retour V1.5.0, les révisions communes permettent de retrouver les index ; contrôler les quatre index et les anciens retained avant le retour, puis réadapter les consommateurs. Aucun effacement automatique.
+
+La section V1.5.0 ci-dessous est historique pour count et total.
 
 ## V1.5.0 · Arborescence MQTT et métadonnées
 

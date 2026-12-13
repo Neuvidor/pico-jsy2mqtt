@@ -4,7 +4,7 @@ import random
 import struct
 import runpy
 import tempfile
-from test_restore import Memory, ACK, frame, revision, index_store
+from test_restore import Memory, ACK, frame, revision, index_store, legacy_frame
 from test_commission import scan
 from index_store import Journal, SLOT, EMPTY, crc
 from pulses import PulseInput
@@ -117,14 +117,15 @@ def cuts():
 
 def isolation():
     for size in (3,120,128,200,4096,64000):
-        for field in ("count","revision"):
+        for field in ("raw_count","revision"):
             topic = ("JSY-MK-194G/pulse/3/"+field).encode()
             body = struct.pack(">H",len(topic))+topic+b"x"*size
             bad = b"1"+encode_length(len(body))+body
             data = ACK
             for i,n in enumerate(broker,1):
-                data += bad if i==3 and field=="count" else frame(i,n)
+                data += bad if i==3 and field=="raw_count" else frame(i,n)
                 data += bad if i==3 and field=="revision" else revision(i,n)
+                data += legacy_frame(i,0)
             j = start(Memory())
             scan(j,data,0)
             assert j.checked == 11 and j.saved == (10,20,0,40)
@@ -139,24 +140,25 @@ def oversized():
     from unittest.mock import Mock
     from dashboard import Dashboard
     j = start(Memory())
-    topic = b"JSY-MK-194G/pulse/3/count"
+    topic = b"JSY-MK-194G/pulse/3/raw_count"
     scan(j,ACK+b"1"+encode_length(70000)+struct.pack(">H",len(topic))+topic,0)
     assert j.skip == {topic}
-    packet = bytes((144,9,0,1))+bytes(7)
+    packet = bytes((144,13,0,1))+bytes(11)
     for i,n in enumerate(broker,1):
         if i != 3:
             packet += frame(i,n)
         packet += revision(i,n)
+        packet += legacy_frame(i,0)
     scan(j,packet,30000)
     assert j.checked == 11 and not j.skip
     page = Dashboard.__new__(Dashboard)
-    page.journal, page.rows, page.storage, page.version = j, [], "rtc", "1.5.0"
+    page.journal, page.rows, page.storage, page.version = j, [], "rtc", "1.5.1"
     client = Mock()
     client.recv.return_value = b"GET /state HTTP/1.0\r\n\r\n"
     page.handle(client,{},True,{})
     result = json.loads(client.write.call_args.args[0])
     assert result["journal"]["states"][2] == "Index MQTT invalide"
-    scan(j,ACK+b"".join(frame(i,n)+revision(i,n) for i,n in enumerate(broker,1)),60000)
+    scan(j,ACK+b"".join(frame(i,n)+revision(i,n)+legacy_frame(i,0) for i,n in enumerate(broker,1)),60000)
     assert j.saved == broker and j.checked == 15
 
 
@@ -200,7 +202,7 @@ def mqtt():
     for stop in (1,2,3):
         for delivered in (False,True):
             s.i, s.stop, s.delivered = 0, stop, delivered
-            s.data = {"count":b"1250","revision":b"1:1250:"+b"a"*32}
+            s.data = {"raw_count":b"1250","revision":b"1:1250:"+b"a"*32}
             j = start(Memory())
             j.restore(old)
             try:
@@ -210,8 +212,9 @@ def mqtt():
                 pass
             payload = ACK
             for i,n in enumerate(old,1):
-                payload += frame(i,int(s.data["count"]) if i==3 else n)
+                payload += frame(i,int(s.data["raw_count"]) if i==3 else n)
                 payload += revision(i,int(s.data["revision"].split(b":")[1]) if i==3 else n)
+                payload += legacy_frame(i,0)
             j = start(Memory())
             scan(j,payload,0)
             assert j.saved[2] == (1250 if stop==1 and not delivered else 1252)
@@ -228,4 +231,4 @@ if __name__ == "__main__":
         flips()
         nominal()
         mqtt()
-        print("OK - stress V1.5.0")
+        print("OK - stress V1.5.1")

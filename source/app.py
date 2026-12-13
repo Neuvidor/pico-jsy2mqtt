@@ -6,7 +6,7 @@ from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
-PROJECT_VERSION = "1.5.0"
+PROJECT_VERSION = "1.5.1"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 
@@ -48,6 +48,11 @@ def mqtt_suffix(key):
         return "electricity/frequency"
     if key.startswith("ch1_") or key.startswith("ch2_"):
         return "electricity/" + key[2] + "/" + key[4:]
+    if key.startswith("pulse/"):
+        if key.endswith("/count"):
+            return key[:-5] + "raw_count"
+        if key.endswith("/total"):
+            return key[:-5] + "value"
     return key
 
 

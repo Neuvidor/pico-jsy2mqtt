@@ -40,11 +40,15 @@ def boot(memory):
         j.attach(inputs)
     return j
 
-ACK = b"\x90\x0a\0\1" + bytes(8)
-def frame(i, value, op=0x31):
-    topic = ("JSY-MK-194G/pulse/%d/count" % i).encode()
+ACK = b"\x90\x0e\0\1" + bytes(12)
+def frame(i, value, op=0x31, suffix="raw_count"):
+    topic = ("JSY-MK-194G/pulse/%d/%s" % (i,suffix)).encode()
     body = struct.pack(">H", len(topic)) + topic + str(value).encode()
     return bytes([op, len(body)]) + body
+
+def legacy_frame(i, value, op=0x31):
+    return frame(i, value, op, "count")
+
 
 def reader(packet):
     client = Mock()
@@ -58,7 +62,7 @@ def revision(i, count):
     body = struct.pack(">H",len(topic)) + topic + b"7:" + str(count).encode() + b":" + b"a"*32
     return bytes([0x31, len(body)]) + body
 
-complete = partial + frame(3, 1250) + b"".join(revision(i+1,n) for i,n in enumerate([21,45,1250,0]))
+complete = partial + frame(3, 1250) + b"".join(revision(i+1,n) for i,n in enumerate([21,45,1250,0])) + b"".join(legacy_frame(i, 0) for i in range(1,5))
 
 
 def wire(client):
@@ -90,13 +94,13 @@ def test_recovery():
                 partial + frame(3, "1.5"), partial + frame(3, 1 << 64),
                 complete.replace(ACK, ACK[:-1]+b"\x80"), partial + frame(4, 3)]:
         client = reader(bad)
-        restore.recover(client, "JSY-MK-194G", j, "1.5.0")
+        restore.recover(client, "JSY-MK-194G", j, "1.5.1")
         client.sock.close.assert_called_once()
         assert not j.ready and j.counters[2].count() == 2
     client = reader(complete)
-    restore.recover(client, "JSY-MK-194G", j, "1.5.0")
+    restore.recover(client, "JSY-MK-194G", j, "1.5.1")
     request = client.sock.write.call_args_list[0].args[0]
-    assert request.startswith(b"\x82") and request.count(b"/count") == 4 and b"total" not in request
+    assert request.startswith(b"\x82") and request.count(b"/count") == 4 and request.count(b"/raw_count") == 4 and b"total" not in request and b"/value" not in request
     assert j.ready and j.saved == (21, 45, 1252, 0), j.saved
     j.restore((21, 45, 1250, 0))
     data = {}
@@ -113,5 +117,36 @@ def test_recovery():
         assert store.call_count == 2
     print("OK - index bruts, trames MQTT retenues, voies manquantes protégées, deltas, FRAM et RTC")
 
+
+def test_topic_migration():
+    from test_commission import probe, pong
+    # Broker V1.5.1 : aucun raw_count, count historique seul.
+    j = boot(Memory())
+    j.counters[2].hw.value.return_value = 2
+    old = (21,45,1250,0)
+    payload = ACK + b"".join(legacy_frame(i,n) for i,n in enumerate(old,1)) + probe + pong
+    restore.recover(reader(payload), "JSY-MK-194G", j, "1.5.1")
+    assert j.ready and j.saved == (21,45,1252,0), j.saved
+    # Après migration, les anciens retained sont ignorés si raw_count existe.
+    j = boot(Memory())
+    payload = ACK + b"".join(frame(i,n)+legacy_frame(i,"bad")+revision(i,n)
+                             for i,n in enumerate(old,1))
+    restore.recover(reader(payload), "JSY-MK-194G", j, "1.5.1")
+    assert j.ready and j.saved == old
+    # Une révision plus récente protège une coupure entre deux PUBACK.
+    j = boot(Memory())
+    payload = ACK + b"".join(frame(i,n)+legacy_frame(i,0)+revision(i,n+1)
+                             for i,n in enumerate(old,1))
+    restore.recover(reader(payload), "JSY-MK-194G", j, "1.5.1")
+    assert j.saved == (22,46,1251,1)
+    # Un nouveau raw_count invalide ne doit pas être masqué par un ancien count.
+    j = boot(Memory())
+    payload = ACK + b"".join(frame(i,"bad" if i==3 else n)+legacy_frame(i,n)+revision(i,n)
+                             for i,n in enumerate(old,1))
+    restore.recover(reader(payload), "JSY-MK-194G", j, "1.5.1")
+    assert j.checked == 11 and j.saved[2] == 0
+    print("OK - migration count vers raw_count, révisions et protection des valeurs invalides")
+
 if __name__ == "__main__":
     test_recovery()
+    test_topic_migration()
