@@ -1,12 +1,12 @@
 {
   "protocol": 1,
-  "version": "1.6.0",
-  "commit": "849a58538ff5f2381e2e2eb99573bdf8f02c036b",
+  "version": "1.6.1",
+  "commit": "a6523a0108e5283b2076a3413d4f617b4f4a607b",
   "files": [
     [
       "app.py",
       19071,
-      "7841d56dfbaca3f4c23d08868d24a2d9b0677b117a555a1dc0fa2324d9b3901e"
+      "e544cb83b603425898e8235afef0bc0014759ce1dc96466196006e573e4285b5"
     ],
     [
       "channels.py",
@@ -20,8 +20,8 @@
     ],
     [
       "index.html",
-      25771,
-      "e4bd3d8cd6fb13adeac7f999afaecdc5225a0cf8624424b0673ed334ed399ad0"
+      25739,
+      "31c2ddd72b50afd130fb6699a52e223162e70c11b4ac8219cbe7eb0d3f41d1b0"
     ],
     [
       "index_store.py",
