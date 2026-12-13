@@ -1,27 +1,27 @@
 {
   "protocol": 1,
-  "version": "1.5.1",
-  "commit": "f58672e359924260d987091ca7f51052cc0d6676",
+  "version": "1.6.0",
+  "commit": "849a58538ff5f2381e2e2eb99573bdf8f02c036b",
   "files": [
     [
       "app.py",
-      16827,
-      "4e2ea85b6d0924c65c36ae04c453fa39641419dc62d83102d1384564603ca161"
+      19071,
+      "7841d56dfbaca3f4c23d08868d24a2d9b0677b117a555a1dc0fa2324d9b3901e"
     ],
     [
       "channels.py",
-      2391,
-      "eae45ff1185600bbe9d35d37a0e1f241415be6cf56cfd20e8c40a1f0fb832b4c"
+      3269,
+      "947a4ce0d7d12482ab2be7a3cf2ec3c4da921205af12fa36ca396a1ef0ee2484"
     ],
     [
       "dashboard.py",
-      5477,
-      "df01afc59989e328b226b0945104fbfc2222a9b9ad48d8fe9bb1a745bfa0fcc7"
+      7652,
+      "44635475463962e0c3c109d57538c03cb32985949d12881c9616d2bcf76492ad"
     ],
     [
       "index.html",
-      25894,
-      "8afc9a5ba5583d1813f00dbf379fe08ea934b7a028245870f4cb2f21a1b5232c"
+      25771,
+      "e4bd3d8cd6fb13adeac7f999afaecdc5225a0cf8624424b0673ed334ed399ad0"
     ],
     [
       "index_store.py",
@@ -30,8 +30,8 @@
     ],
     [
       "meters.py",
-      4159,
-      "d9d9bacf843237d4483e115ade2010552254e8b07dd576272553561af8afd3b7"
+      4483,
+      "6e892c83414f86f36469185e2ff75646503995cc3d71cc7df1b862f00f8d177e"
     ],
     [
       "modbus_lib.py",
