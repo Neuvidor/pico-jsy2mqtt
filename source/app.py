@@ -6,7 +6,7 @@ from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
-PROJECT_VERSION = "1.5.1"
+PROJECT_VERSION = "1.6.0"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 
@@ -60,13 +60,15 @@ def mqtt_topic(key):
     return (MQTT_TOPIC_BASE + "/" + mqtt_suffix(key)).encode()
 
 
-def publish_version(client):
+def publish_version(client, strict=False):
     for suffix, value in (("version", PROJECT_VERSION), ("main_git_blob", MAIN_BLOB)):
         try:
             client.publish(mqtt_topic(suffix),
                            value.encode(), retain=True)
         except Exception as error:
             print("Publication impossible", suffix, error)
+            if strict:
+                raise OSError("Publication version impossible")
 
 
 if DEBUG:
@@ -89,11 +91,11 @@ def indicate_batch():
     led_timer.init(mode=Timer.ONE_SHOT, period=50, callback=led_ready)
 
 
-def confirmed(client, key, payload):
+def confirmed(client, key, payload, literal=False):
     """Un seul PUBLISH QoS 1 en vol, délai de socket conservé pendant PUBACK."""
     import struct
     from restore import encode_length, read_exact
-    topic = mqtt_topic(key)
+    topic = (MQTT_TOPIC_BASE + "/" + key).encode() if literal else mqtt_topic(key)
     client.pid = client.pid % 65535 + 1
     pid = struct.pack(">H", client.pid)
     body = struct.pack(">H", len(topic)) + topic + pid + payload
@@ -133,15 +135,36 @@ def publish_metadata(client, wlan, rows, meter_rows, cache, network_refresh=Fals
         except Exception:
             pass
     for i, row in enumerate(rows):
-        values["electricity/%d/name" % (i+1)] = row["name"]
+        key = "electricity/%d/name" % (i+1)
+        values[key] = row["name"] if row["enabled"] else ""
     for i, row in enumerate(meter_rows or ()):
-        prefix = "pulse/%d/" % (i+1)
-        values[prefix + "name"] = row["name"]
-        values[prefix + "factor"] = row["weight"]
+        if row["enabled"]:
+            prefix = "pulse/%d/" % (i+1)
+            values[prefix + "name"] = row["name"]
+            values[prefix + "factor"] = row["weight"]
     for key, value in values.items():
         if key not in cache or cache[key] != value:
             retained(client, key, str(value).encode())
             cache[key] = value
+
+
+def clear_disabled_pulses(client, rows, cache, journal):
+    for i, row in enumerate(rows or ()):
+        prefix = "pulse/%d/" % (i+1)
+        marker = prefix + "disabled"
+        if row["enabled"]:
+            cache.pop(marker, None)
+        elif marker not in cache and (journal is None or journal.checked & (1<<i)):
+            # Ne jamais détruire la seule source d'un index non encore restauré.
+            # Effacer aussi les alias historiques que restore pourrait relire.
+            for field in ("status", "name", "factor", "unit"):
+                retained(client, prefix+field, b"")
+            for field in ("raw_count", "value", "revision"):
+                confirmed(client, prefix+field, b"")
+            for field in ("count", "total"):
+                # Les clés internes count/total sont mappées : ici chemin brut.
+                confirmed(client, prefix+field, b"", literal=True)
+            cache[marker] = True
 
 
 SCALES = {"voltage": 10, "current": 100, "power": 1, "energy_pos": 1000,
@@ -325,7 +348,16 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
             active_meters = getattr(web, "meter_rows", None) if web else meter_rows
             if active_meters is not None:
                 data = meters.apply(data, active_meters)
+            pulse_rows = active_meters or meter_metadata_rows
+            data = meters.visible(data, pulse_rows)
             try:
+                if web and getattr(web, "sync_pending", False):
+                    last_values.clear()
+                    metadata_cache.clear()
+                    publish_version(client, strict=True)
+                    js_online = None
+                    pulse_status = None
+                    announce = True
                 refresh_network = announce
                 if time.ticks_diff(time.ticks_ms(), last_ping) >= MQTT_PING_S * 1000:
                     check_ping(client)
@@ -342,24 +374,31 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                             del last_values[key]
                 if journal is not None and journal.protected and not journal.marked:
                     journal.protect()
+                clear_disabled_pulses(client, pulse_rows, metadata_cache, journal)
                 publish_batch(client, data, active, last_values, journal)
-                publish_metadata(client, wlan, active, active_meters or meter_metadata_rows,
+                publish_metadata(client, wlan, active, pulse_rows,
                                  metadata_cache, refresh_network)
                 if valid and not js_online:
                     retained(client, "modbus/status", b"online")
                     js_online = True
-                if journal is not None and pulse_status != journal.checked:
-                    for i in range(4):
-                        bit = 1 << i
-                        if pulse_status is None or (pulse_status ^ journal.checked) & bit:
-                            retained(client, "pulse/%d/status" % (i+1),
-                                     b"online" if journal.checked & bit else b"offline")
-                    if pulse_status is None or (pulse_status == 15) != (journal.checked == 15):
-                        retained(client, "pulse/status", b"offline" if journal.needs_check else b"online")
-                    pulse_status = journal.checked
+                if journal is not None:
+                    enabled_mask = sum(1<<i for i,row in enumerate(pulse_rows) if row["enabled"]) if pulse_rows else 15
+                    current_status = (journal.checked & enabled_mask, enabled_mask)
+                    if pulse_status != current_status:
+                        for i in range(4):
+                            bit = 1 << i
+                            if enabled_mask & bit and (pulse_status is None or (pulse_status[0] ^ current_status[0]) & bit):
+                                retained(client, "pulse/%d/status" % (i+1),
+                                         b"online" if journal.checked & bit else b"offline")
+                        aggregate = current_status[0] == enabled_mask
+                        if pulse_status is None or (pulse_status[0] == pulse_status[1]) != aggregate:
+                            retained(client, "pulse/status", b"online" if aggregate else b"offline")
+                        pulse_status = current_status
                 if announce:
                     retained(client, "status", b"online")
                     announce = False
+                if web and getattr(web, "sync_pending", False):
+                    web.sync_pending = False
                 failures = 0
                 ready = web and journal is not None and journal.checked == 15 and not journal.fault
                 if ready:
@@ -374,7 +413,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                                 raise OSError("Journal non confirmé")
                             final = {}
                             snapshot_counters(final, counters, journal)
-                            final = meters.apply(final, web.meter_rows)
+                            final = meters.visible(meters.apply(final, web.meter_rows), web.meter_rows)
                             publish_batch(client, final, active, last_values, journal)
                             if tuple(c.count() for c in counters) != journal.saved:
                                 raise OSError("Impulsions pendant la préparation; réessayer au repos")

@@ -152,7 +152,7 @@ def oversized():
     scan(j,packet,30000)
     assert j.checked == 11 and not j.skip
     page = Dashboard.__new__(Dashboard)
-    page.journal, page.rows, page.storage, page.version = j, [], "rtc", "1.5.1"
+    page.journal, page.rows, page.storage, page.version = j, [], "rtc", "1.6.0"
     client = Mock()
     client.recv.return_value = b"GET /state HTTP/1.0\r\n\r\n"
     page.handle(client,{},True,{})
@@ -231,4 +231,4 @@ if __name__ == "__main__":
         flips()
         nominal()
         mqtt()
-        print("OK - stress V1.5.1")
+        print("OK - stress V1.6.0")

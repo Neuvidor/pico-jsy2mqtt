@@ -21,18 +21,20 @@ with tempfile.TemporaryDirectory() as tmp:
         cache = {"pulse/1/count": 1250, "pulse/1/total": "1250",
                  "pulse/1/unit": "imp", "pulse/2/count": raw["pulse/2/count"]}
 
-        def request(path, data=None, key="test"):
+        def request(path, data=None, key=None):
+            key = web.session or "" if key is None else key
             sock = Mock()
             if data is None:
                 sock.recv.return_value = b"GET /state HTTP/1.1\r\n\r\n"
             else:
                 packet = json.dumps(data).encode()
                 sock.recv.side_effect = [
-                    ("POST %s HTTP/1.1\r\nX-Edit-Key: %s\r\nContent-Length: %d\r\n\r\n"
+                    ("POST %s HTTP/1.1\r\nX-Session: %s\r\nContent-Length: %d\r\n\r\n"
                      % (path, key, len(packet))).encode(), packet]
             web.handle(sock, raw, True, cache)
             return sock.write.call_args_list[0].args[0].split()[1], sock.write.call_args_list[1].args[0]
 
+        assert request("/login", {"key":"test"})[0] == b"200"
         before = web.meter_rows[0].copy()
         row = dict(before, name="Eau générale", weight="0.001", unit="m³", enabled=False)
         edit = dict(index=0, before=before, row=row)
@@ -42,12 +44,13 @@ with tempfile.TemporaryDirectory() as tmp:
         assert request("/meters", edit)[0] == b"403"
         web.key = "test"
         assert request("/meters", edit)[0] == b"200"
-        assert cache == {"pulse/1/count": 1250, "pulse/2/count": raw["pulse/2/count"]}
+        assert not cache and web.sync_pending
         assert request("/meters", edit)[0] == b"409"
         assert meters.load()[0] == row
         result = json.loads(request("/state")[1])
-        assert result["data"]["pulse/1/total"] == "1.250"
-        assert result["data"]["pulse/1/count"] == 1250
+        assert "pulse/1/total" not in result["data"]
+        assert "pulse/1/count" not in result["data"]
+        assert result["meter_counts"][0] == "1250"
         assert result["meter_counts"][1] == "18446744073709551615"
         assert raw["pulse/1/total"] == "1250"
         rows = web.meter_rows

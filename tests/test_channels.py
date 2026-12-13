@@ -16,15 +16,25 @@ with tempfile.TemporaryDirectory() as tmp:
     try:
         assert channels.apply(raw, web.rows) == raw
         cache = {"ch1_power": 42}
-        def post(rows, key="test"):
+        def login(key):
+            sock = Mock()
+            packet = json.dumps({"key":key}).encode()
+            sock.recv.return_value = b"POST /login HTTP/1.1\r\nContent-Length: "+str(len(packet)).encode()+b"\r\n\r\n"+packet
+            web.handle(sock, raw, True, cache)
+            return sock.write.call_args_list[0].args[0].split()[1]
+        assert login("wrong") == b"403"
+        assert login("test") == b"200"
+        token = web.session
+        def post(rows, key=None):
+            key = token if key is None else key
             sock = Mock()
             packet = json.dumps(rows).encode()
-            sock.recv.side_effect = [b"POST /channels HTTP/1.1\r\nX-Edit-Key: "+key.encode()+
+            sock.recv.side_effect = [b"POST /channels HTTP/1.1\r\nX-Session: "+key.encode()+
                 b"\r\nContent-Length: "+str(len(packet)).encode()+b"\r\n\r\n", packet]
             web.handle(sock, raw, True, cache)
             return sock.write.call_args_list[0].args[0].split()[1]
         rows = channels.defaults()
-        rows[0].update(name="Électricité", invert=True, positive="Entrée")
+        rows[0].update(name="Électricité", invert=True)
         rows[1]["enabled"] = False
         assert post(rows, "wrong") == b"403" and cache
         assert post(rows) == b"200" and not cache
@@ -32,14 +42,16 @@ with tempfile.TemporaryDirectory() as tmp:
         assert channels.apply(raw, rows) == {"ch1_power": -42, "ch1_energy_neg": 12,
              "ch1_energy_pos": 1, "frequency": 50, "pulse/1/count": 10}
         assert raw["ch1_power"] == 42
-        assert post(rows) == b"200" and not os.path.exists("channels.json.bak")
+        assert post(rows) == b"200" and not os.path.exists(channels.PATH+".bak")
         cache.update({"ch1_power": 42, "ch2_power": 3, "pulse/1/count": 10})
         rows[0]["name"] = "Pompe"
         assert post(rows) == b"200"
-        assert cache == {"ch2_power": 3, "pulse/1/count": 10}
-        with open("channels.json","w") as out:
+        assert not cache and web.sync_pending
+        with open(channels.PATH,"w") as out:
             out.write("{")
         assert channels.load()[0]["name"] == "Électricité"
+        rows[0]["allow_negative"] = False
+        assert channels.apply(raw, rows)["ch1_power"] == 0
         rows[0]["name"] = " "
         try:
             channels.validate(rows)

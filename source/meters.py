@@ -125,3 +125,11 @@ def edit(rows, request):
     result = rows[:]
     result[i] = validate_row(request["row"])
     return result
+
+
+def visible(data, rows):
+    """Filtrer uniquement la vue et MQTT, jamais les index matériels."""
+    if not rows:
+        return data
+    disabled = tuple("pulse/%d/" % (i+1) for i,row in enumerate(rows) if not row["enabled"])
+    return {k:v for k,v in data.items() if not k.startswith(disabled)} if disabled else data

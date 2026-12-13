@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.5.1 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.6.0 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -85,6 +85,18 @@ Installer les filtres près de l'ESP32, utiliser une paire torsadée par contact
 Ces variantes sont des propositions calculées, non qualifiées sur le matériel réel. La durée minimale des impulsions et les caractéristiques exactes des condensateurs doivent être vérifiées. Aucune modification du firmware nécessaire pour les trois variantes passives.
 
 Ancien montage 10 kΩ / 1 kΩ / 4,7 µF, conservé pour référence : [PDF](docs/cablage/Antirebond-GIOANOLA.pdf) · [PNG](docs/cablage/Antirebond-GIOANOLA.png). Ces dessins ne représentent pas les nouvelles variantes.
+
+## V1.6.0 · Interface et resynchronisation MQTT
+
+Accueil en lecture seule, Paramètres (six voies), Maintenance, Login/Logout. Le mot de passe WEB_EDIT_KEY reste dans config.py ; une connexion délivre un jeton aléatoire en RAM, transmis dans X-Session. Une session à la fois, expiration après 30 min sans requête administrative, déconnexion au redémarrage ou Logout, cinq échecs de connexion imposent 30 s d'attente. La lecture /state ne prolonge pas la session. HTTP non chiffré : LAN de confiance exclusivement. Les écritures sans session sont refusées.
+
+Voies électriques : activation, nom, inversion, autorisation des valeurs négatives, icône, couleur. Import/Export fixes. Après inversion, une puissance négative est ramenée à 0 si l'option est décochée, sans modifier les index énergétiques. Les anciens réglages channels.json sont lus et migrés en mémoire ; le premier enregistrement écrit channels-v16.json (avec sauvegarde .bak), afin de laisser l'ancien fichier intact pour un rollback V1.5. Les libellés historiques sont ignorés, les négatifs restent autorisés par défaut. Les paramètres pulse restent dans meters.json ; coefficient décimal exact, unité, nom, icône, couleur, activation.
+
+Après tout changement enregistré, les caches sont réinitialisés et toutes les mesures disponibles des voies actives, les métadonnées et les états sont republiés retained. Si MQTT est absent, la resynchronisation est effectuée à la reconnexion. Aucun nouveau topic public. Les mesures indisponibles ne sont pas inventées ; l'état de la liaison indique leur absence.
+
+Une voie désactivée est absente de l'accueil et ses retained sont effacés individuellement (y compris les anciens count/total pour pulse). Le comptage PCNT et le journal continuent. L'effacement d'une voie pulse n'est exécuté qu'après restauration confirmée de son index, pour éviter de détruire la seule copie ; une désactivation nouvellement demandée avant restauration est refusée. Le statut commun pulse/status porte sur les voies actives. Sans FRAM, une coupure d'alimentation peut faire perdre l'index d'une voie désactivée, et une reprise sans base n'est pas initialisée à zéro automatiquement. Réactiver puis renseigner l'index brut réel sur pulse/N/raw_count retained si nécessaire (ne pas inventer un zéro) ; les quatre index doivent toujours être confirmés avant OTA, même si certaines voies sont désactivées. Un rollback V1.5 relit les anciens paramètres électriques et interprète l'activation pulse comme un simple masquage Web ; contrôler les paramètres et les index après rollback.
+
+Maintenance : recherche de version GitHub à l'ouverture, un bouton si une version strictement plus récente existe, réservé à une session authentifiée. Barre et pourcentage d'octets reçus ; 100 % signifie transfert achevé, pas installation validée. SHA-256, préparation, redémarrage et validation OTA existants sont conservés. Arrêter les écoulements avant toute mise à jour ; garder le navigateur ouvert. Le retour arrière automatique est conservé. Pas de modification du lanceur OTA ni de config.py. La validation sur matériel reste nécessaire.
 
 ## V1.5.1 · Noms des index d'impulsions
 
