@@ -205,12 +205,15 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
     import ota_boot
     rows = None if web else channels.load()
     meter_rows = meters.load(False) if counters and not web else None
+    manager = getattr(web, "ota", None) if web else None
     client = None
     failures = 0
     last_values = {}
     while True:
         ota_boot.deadline()
         if not wlan.isconnected():
+            if manager is not None:
+                manager.abort_pending("Wi-Fi interrompu : action OTA annulée")
             close_client(client)
             client = None
             if not ensure_wifi(wlan):
@@ -287,10 +290,13 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                     retained(client, "status", b"online")
                     announce = False
                 failures = 0
-                if web and journal is not None and journal.checked == 15 and not journal.fault:
+                ready = web and journal is not None and journal.checked == 15 and not journal.fault
+                if ready:
                     ota_boot.healthy()
-                    manager = getattr(web, "ota", None)
-                    if manager is not None and manager.action:
+                if manager is not None and manager.action:
+                    if not ready:
+                        manager.abort_pending("Index non confirmés : action OTA annulée")
+                    else:
                         def flush():
                             journal.checkpoint()
                             if journal.fault or journal.busy:
@@ -304,6 +310,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                             check_ping(client)
                         manager.perform(flush)
             except OSError as error:
+                if manager is not None:
+                    manager.abort_pending("MQTT interrompu : action OTA annulée")
                 print("Session MQTT interrompue", error)
                 close_client(client)
                 client = None
