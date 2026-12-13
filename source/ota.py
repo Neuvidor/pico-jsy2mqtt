@@ -113,6 +113,11 @@ class Manager:
             return {}
         raise ValueError("Action OTA inconnue")
 
+    def abort_pending(self, reason):
+        if self.action:
+            self.action = None
+            self.phase, self.error = "error", reason
+
     def perform(self, flush):
         """Après réponse HTTP et publication MQTT; aucun changement actif avant reboot."""
         if not self.action:
