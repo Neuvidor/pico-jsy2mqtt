@@ -7,7 +7,7 @@ Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main]
 1. Installer le firmware [MicroPython ESP32_GENERIC](https://micropython.org/download/ESP32_GENERIC/) via USB-C. Sauvegarder au préalable les fichiers présents sur la carte.
 2. Dans Thonny, sélectionner MicroPython ESP32 et installer une version de **umqtt.simple** acceptant `connect(timeout=5)` sur la carte via le gestionnaire de paquets. Vérifier en console avec `from umqtt.simple import MQTTClient`.
 3. Dans une copie locale de `source/config.py`, renseigner le Wi-Fi 2,4 GHz et le serveur MQTT. Laisser MQTT_USER vide si le serveur accepte les connexions anonymes. Ne jamais publier les identifiants.
-4. Vérifier `from esp32 import PCNT` (API MicroPython v1.27.0). Copier config.py, pulses.py, modbus_lib.py, boot.py puis main.py à la racine de la carte. Redémarrer. La console USB reste accessible sur UART0.
+4. Vérifier `from esp32 import PCNT` (API MicroPython v1.27.0). Copier config.py, index_store.py, pulses.py, modbus_lib.py, boot.py puis main.py à la racine de la carte. Redémarrer. La console USB reste accessible sur UART0.
 5. Pour un essai en parallèle du Pico, modifier **MQTT_CLIENT_NAME et MQTT_TOPIC_BASE** sur l’ESP32 et utiliser un JSY distinct. Pour le remplacement, arrêter le Pico avant de reprendre ses paramètres.
 
 ## Quatre compteurs génériques
@@ -27,7 +27,32 @@ Entrée avec rappel interne au 3,3 V. Contact sec isolé entre GPIO et GND, ferm
 
 Sous `JSY-MK-194G/pulse/1/` à `pulse/4/`, trois topics par voie : `count` (impulsions), `total` (count × poids), `unit` (unité). Publication au premier relevé connecté, après reconnexion puis sur variation, même sans JSY.
 
-Le comptage démarre avant le Wi-Fi. Les index sont volatils et repartent à zéro au redémarrage. IRQ de prolongement tous les 32 767 fronts. Pour des signaux rapides, vérifier que deux débordements ne surviennent pas avant le traitement de l’IRQ. Aucun débit maximal validé sur carte.
+Le comptage démarre avant le Wi-Fi. IRQ de prolongement tous les 32 767 fronts. Pour des signaux rapides, vérifier que deux débordements ne surviennent pas avant le traitement de l’IRQ. Aucun débit maximal validé sur carte.
+
+### Restauration des quatre index
+
+Par défaut, `INDEX_STORAGE = "rtc"` réserve la mémoire utilisateur de `machine.RTC()` à ce projet. Aucun accès I²C ni écriture flash pour les index. Chaque front sélectionné déclenche une relecture des PCNT. Si le cumul a changé, les quatre nombres d’impulsions sont sauvegardés ensemble. Un timer de 250 ms rattrape une notification manquée ou prématurée, même hors connexion. Les callbacks MicroPython peuvent être retardés ou regroupés. Un reset avant la sauvegarde peut perdre les dernières impulsions. Pendant le démarrage, avant activation des PCNT, les fronts sont perdus.
+
+Les index bruts restent associés aux positions 1 à 4. Conserver leur ordre. Le poids est réappliqué à tout l’index. Pour 1 L par impulsion, utiliser `"1", "L"` sur la voie concernée. Pour 0,25 L par impulsion, utiliser `"0.25", "L"` : les fractions de litre sont aussi sauvegardées.
+
+Au démarrage, avant le Wi-Fi, lecture du dernier enregistrement valide (deux copies alternées de 40 octets, numéro de séquence et CRC16). Si le plus récent est corrompu, reprise du précédent. Mémoire vide : départ à zéro. Données incompatibles ou deux copies corrompues : démarrage arrêté pour préserver le contenu.
+
+La [mémoire RTC](https://docs.micropython.org/en/v1.27.0/library/machine.RTC.html#machine.RTC.memory) conserve les données après redémarrage logiciel. Ne pas compter sur elle après perte d’alimentation, sous-tension ou reset matériel. Pour tester, noter les quatre index, attendre la sauvegarde puis lancer `import machine; machine.soft_reset()` depuis la console série normale. Vérifier les valeurs restaurées puis envoyer une impulsion supplémentaire.
+
+### Option future FRAM
+
+Le pilote MB85RC256V utilise I²C0 (SDA 21, SCL 22, adresse configurable 0x50, octets 0 à 79 réservés). Ne sélectionner `"fram"` qu’après installation et vérification du module. Les deux supports sont indépendants, sans copie automatique. Relever les index avant de couper le courant pour installer la FRAM. Pour initialiser une FRAM vierge, arrêter la boucle puis utiliser en console :
+
+```python
+from index_store import Journal, storage
+from config import FRAM_ADDRESS
+j = Journal(storage("fram", FRAM_ADDRESS))
+print(j.saved)
+# Seulement sur FRAM vierge, remplacer les quatre exemples par les index bruts relevés.
+# j.save((123, 456, 789, 0))
+```
+
+Vérifier par relecture avant de changer INDEX_STORAGE. Le pilote FRAM a été testé en simulation uniquement.
 
 ### Recette sur carte
 
@@ -70,7 +95,7 @@ Adaptation de [la passerelle Aldes](https://github.com/Neuvidor/Open-connect-box
 
 ### Essais
 
-Depuis la racine, lancer `python3 tests/test_modbus.py`, `python3 tests/test_port.py`, `python3 tests/test_network.py` et `python3 tests/test_pulses.py`. Ces simulations utilisent des doublures du matériel et du réseau. Sur carte, couper puis rétablir séparément le point d’accès et le broker de test. Vérifier la reprise des 25 topics et la stabilité au repos pendant plusieurs cycles de ping.
+Depuis la racine, lancer `python3 tests/test_modbus.py`, `python3 tests/test_port.py`, `python3 tests/test_network.py`, `python3 tests/test_pulses.py` et `python3 tests/test_index_store.py`. Ces simulations utilisent des doublures du matériel et du réseau. Sur carte, couper puis rétablir séparément le point d’accès et le broker de test. Vérifier la reprise des 25 topics et la stabilité au repos pendant plusieurs cycles de ping.
 
 ## Comportement de la LED
 

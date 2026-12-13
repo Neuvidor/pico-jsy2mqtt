@@ -20,7 +20,8 @@ class PulseInput:
         self.prefix = "pulse/%d/" % (number + 1)
         self.base = 0
         self.mask = PCNT.IRQ_MAX
-        pin = Pin(gpio, Pin.IN, Pin.PULL_UP)
+        self.edge = edge
+        self.pin = pin = Pin(gpio, Pin.IN, Pin.PULL_UP)
         self.hw = PCNT(number, channel=0, pin=pin, filter=ticks, max=LIMIT,
                        rising=PCNT.INCREMENT if edge == "rising" else PCNT.IGNORE,
                        falling=PCNT.INCREMENT if edge == "falling" else PCNT.IGNORE)
@@ -32,13 +33,16 @@ class PulseInput:
         if self.irq.flags() & self.mask:
             self.base += LIMIT
 
-    def snapshot(self, data):
+    def count(self):
         while True:
             base = self.base
             raw = self.hw.value()
             if base == self.base:
                 break
-        count = base + raw
+        return base + raw
+
+    def snapshot(self, data):
+        count = self.count()
         value = str(count * self.factor)
         if self.decimals:
             d = self.decimals

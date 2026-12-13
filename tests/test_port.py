@@ -13,6 +13,7 @@ pin = Mock(side_effect=lambda n, *args: n if not args else Mock())
 pin.OUT = 1
 machine = Mock(Pin=pin)
 machine.UART.return_value = uart
+machine.RTC.return_value.memory.return_value = b""
 wifi = Mock()
 wifi.WLAN.return_value.isconnected.side_effect = iter([False, False] + [True] * 30)
 mqtt = Mock()

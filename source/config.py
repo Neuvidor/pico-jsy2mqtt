@@ -38,3 +38,7 @@ PULSE_INPUTS = (
     (27, "falling", 1023, "1", "imp"),
     (32, "falling", 1023, "1", "imp"),
 )
+
+# "rtc" par défaut, sans périphérique externe. "fram" après installation.
+INDEX_STORAGE = "rtc"
+FRAM_ADDRESS = 0x50

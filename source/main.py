@@ -151,7 +151,10 @@ def supervise(wlan, modbus, counters=()):
 
 def main():
     from pulses import build_inputs
+    from index_store import Journal, storage
+    journal = Journal(storage(INDEX_STORAGE, FRAM_ADDRESS))
     counters = build_inputs(PULSE_INPUTS, (TX_PIN, RX_PIN, LED_PIN, 21, 22))
+    journal.attach(counters)
     wlan = network.WLAN(network.STA_IF)
     wlan.active(True)
     uart = UART(UART_ID, baudrate=9600, bits=8, parity=None, stop=1,
