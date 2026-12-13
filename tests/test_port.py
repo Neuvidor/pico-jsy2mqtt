@@ -76,7 +76,7 @@ with patch.dict(sys.modules, modules), patch("time.sleep"), patch("time.sleep_ms
         patch("time.ticks_diff", side_effect=lambda a,b: a-b, create=True):
     runpy.run_path("source/boot.py")
     try:
-        runpy.run_path("source/main.py", run_name="__main__")
+        runpy.run_path("source/app.py", run_name="__main__")
     except StopTest:
         pass
 
@@ -90,10 +90,10 @@ assert mqtt.MQTTClient.call_count == 2
 messages = [call.args for call in client.publish.call_args_list]
 assert len(dict(messages)) == 38
 import hashlib
-with open("source/main.py", "rb") as source:
+with open("source/app.py", "rb") as source:
     main_bytes = source.read()
 expected = hashlib.sha1(b"blob %d\0" % len(main_bytes) + main_bytes).hexdigest()[:12]
-assert messages[:2] == [(b"JSY-MK-194G/version", b"1.3.0"),
+assert messages[:2] == [(b"JSY-MK-194G/version", b"1.4.0"),
                         (b"JSY-MK-194G/main_git_blob", expected.encode())]
 assert all(call.kwargs.get("retain") for call in client.publish.call_args_list)
 messages = [item for item in messages[2:] if not item[0].endswith(b"/status")]
