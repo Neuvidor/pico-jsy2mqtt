@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.6.0 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.6.1 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -85,6 +85,10 @@ Installer les filtres près de l'ESP32, utiliser une paire torsadée par contact
 Ces variantes sont des propositions calculées, non qualifiées sur le matériel réel. La durée minimale des impulsions et les caractéristiques exactes des condensateurs doivent être vérifiées. Aucune modification du firmware nécessaire pour les trois variantes passives.
 
 Ancien montage 10 kΩ / 1 kΩ / 4,7 µF, conservé pour référence : [PDF](docs/cablage/Antirebond-GIOANOLA.pdf) · [PNG](docs/cablage/Antirebond-GIOANOLA.png). Ces dessins ne représentent pas les nouvelles variantes.
+
+## V1.6.1 · Affichage électrique
+
+Suppression des indications directionnelles Import/Export sous la puissance. Les index restent visibles sous les libellés Énergie + et Énergie −. Aucun changement de mesure, de configuration ni de topic MQTT.
 
 ## V1.6.0 · Interface et resynchronisation MQTT
 
