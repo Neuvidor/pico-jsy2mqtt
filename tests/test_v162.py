@@ -88,3 +88,47 @@ for _ in range(100):
     first.sock.close.assert_called_once()
     second.publish.assert_any_call(b"JSY-MK-194G/electricity/frequency",b"50",retain=True)
 print("OK - 100 ruptures MQTT suivies de reconnexion")
+
+# 100 cycles de disparition Wi-Fi, retour et resynchronisation.
+for _ in range(100):
+    wlan=Mock()
+    wlan.isconnected.side_effect=[True,False,False,True,True,True]
+    first,second=Mock(),Mock()
+    mqtt.MQTTClient.side_effect=[first,second]
+    bus=Mock()
+    bus.read_data.side_effect=[{"frequency":50},{"frequency":50},Done()]
+    try: run(wlan,bus)
+    except Done: pass
+    wlan.connect.assert_called_once()
+    first.sock.close.assert_called_once()
+    second.publish.assert_any_call(b"JSY-MK-194G/electricity/frequency",b"50",retain=True)
+print("OK - 100 ruptures Wi-Fi suivies de reconnexion")
+
+# 10 000 modifications en mémoire, sans usure Flash.
+rows=meters.defaults()
+raw={"pulse/%d/count"%i:123456789 for i in range(1,5)}
+for n in range(10000):
+    i=n%4
+    before=rows[i].copy()
+    row=dict(before, enabled=not before["enabled"], weight="0.001" if n%2 else "1", name="Voie "+str(n))
+    rows=meters.edit(rows,dict(index=i,before=before,row=row))
+    data=meters.visible(meters.apply(raw,rows),rows)
+    assert ("pulse/%d/count"%(i+1) in data)==row["enabled"]
+    assert raw["pulse/%d/count"%(i+1)]==123456789
+print("OK - 10000 changements de paramètres en mémoire")
+
+# Exception fatale, persistance limitée et aucune donnée sensible enregistrée.
+cwd=os.getcwd()
+with tempfile.TemporaryDirectory() as tmp:
+    os.chdir(tmp)
+    try:
+        health=app["Health"](Mock(),5)
+        health.step("mqtt_publish")
+        health.fatal(MemoryError("SECRET"))
+        import json
+        with open("last-error.json") as f: record=json.load(f)
+        assert record=={"version":"1.6.2","stage":"mqtt_publish","error":"MemoryError"}
+        assert app["Health"](None,5).previous==record
+    finally:
+        os.chdir(cwd)
+print("OK - trace fatale bornée, sans donnée sensible")

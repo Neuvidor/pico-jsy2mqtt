@@ -19,3 +19,17 @@ jobs:
           done
           python3 tools/build_ota_manifest.py HEAD
           cat ota-manifest.json
+  micropython:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build MicroPython v1.27.0 (Unix)
+        run: |
+          git clone --depth 1 --branch v1.27.0 https://github.com/micropython/micropython.git /tmp/mpy
+          make -C /tmp/mpy/mpy-cross -j2
+          make -C /tmp/mpy/ports/unix submodules
+          make -C /tmp/mpy/ports/unix -j2
+      - name: MicroPython compatibility
+        run: |
+          /tmp/mpy/ports/unix/build-standard/micropython tests/micropython_smoke.py
+          for f in source/*.py; do /tmp/mpy/mpy-cross/build/mpy-cross -o /tmp/check.mpy "$f"; done
