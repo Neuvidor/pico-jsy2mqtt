@@ -83,6 +83,10 @@ canvas{display:block;min-width:0}
 #pulses .meter-card:hover{background:#153143}
 #meterWarning,#meterErr{color:#ffb598}
 [hidden]{display:none!important}
+#maintenance button{display:block;width:100%;margin:8px 0}
+#maintenance progress{width:100%;height:18px;accent-color:#38e2bf}
+#otaMessage{overflow-wrap:anywhere;white-space:pre-wrap;color:#abc3d5}
+#maintenance button:disabled{opacity:.45;cursor:default}
 </style>
 <body>
 <nav aria-label="Navigation principale">
@@ -91,6 +95,7 @@ canvas{display:block;min-width:0}
 <a href="#meters"><svg viewBox="0 0 24 24"><path d="M2 16h6V6h8v10h6"/></svg>Compteurs</a>
 <a href="#status"><svg viewBox="0 0 24 24"><path d="M2 12h5l4-9 4 18 3-9h4"/></svg>Diagnostic</a>
 <button id="prefs"><svg viewBox="0 0 24 24"><path d="M4 7h5m5 0h6M4 17h9m5 0h2"/><circle cx="11" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>Réglages</button>
+<button id="maintenanceNav"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></svg>Maintenance</button>
 <aside>JSY-MK-194G<br>Interface locale<br><b id="updated"></b></aside>
 </nav>
 <main id="home">
@@ -142,6 +147,24 @@ canvas{display:block;min-width:0}
 <p id="meterErr" role="alert"></p>
 <div class="line"><button type="button" id="meterCancel">Annuler</button><button>Enregistrer</button></div>
 </form></dialog>
+<dialog id="maintenance" aria-labelledby="maintenanceTitle">
+<h2 id="maintenanceTitle">Maintenance OTA</h2>
+<div class="line"><span>Version installée</span><b id="otaInstalled">—</b></div>
+<div class="line"><span>Version GitHub</span><b id="otaAvailable">—</b></div>
+<div class="line"><span>État</span><b id="otaPhase">—</b></div>
+<label>Clé de modification<input id="otaKey" type="password" autocomplete="off"></label>
+<small>Ton navigateur télécharge depuis GitHub en HTTPS. La carte vérifie les SHA-256 avant installation. Utiliser uniquement sur un réseau local de confiance.</small>
+<button id="otaCheck">Vérifier sur GitHub</button>
+<button id="otaDownload" disabled>Télécharger et vérifier</button>
+<progress id="otaProgress" max="1" value="0"></progress>
+<button id="otaInstall" disabled>Installer et redémarrer</button>
+<button id="otaCancel" disabled>Annuler le paquet préparé</button>
+<button id="otaRollback" disabled>Restaurer la version précédente</button>
+<button id="otaRestart" disabled>Redémarrer</button>
+<p id="otaMessage" role="status" aria-live="polite"></p>
+<small>Arrêter les écoulements avant installation ou redémarrage : les impulsions pendant le démarrage peuvent être perdues. MQTT et les quatre index doivent être validés.</small>
+<button id="otaClose">Fermer</button>
+</dialog>
 <script>
 const $=id=>document.getElementById(id), formEl=$('form'), fields=formEl.elements;
 let rows, draft, index, historyData=[[],[]], busy=false, meterRows, meterCounts, meterIndex, meterBefore;
@@ -162,7 +185,7 @@ function graph(parent,i,v,color){
  for(const [t,p] of h)g.lineTo(w*(1-(now-t)/60000),height*(hi===lo?0.5:0.94-0.88*(p-lo)/(hi-lo)));g.stroke()
 }
 function render(s){
- const d=s.data;rows=s.rows;meterRows=s.meters;meterCounts=s.meter_counts;
+ const d=s.data;rows=s.rows;meterRows=s.meters;meterCounts=s.meter_counts;updateOta(s);
  $('version').textContent=s.version?'· v'+s.version:'';
  $('link').textContent='● En ligne';$('link').style.color='#42e6bc';
  const status=$('status');status.className='status';status.textContent='';
@@ -269,6 +292,95 @@ meterForm.onsubmit=async e=>{
  $('meterEdit').close();await refresh()
  }catch(err){$('meterErr').textContent=err.message}finally{busy=false}
 };
+const otaRoot='https://raw.githubusercontent.com/Neuvidor/pico-jsy2mqtt/';
+const otaManifestUrl=otaRoot+'esp32-micropython/ota-manifest.json';
+let otaInfo=null,otaJournal=null,otaMqtt=false,otaManifest=null,otaToken=null;
+const otaNote=t=>$('otaMessage').textContent=t;
+function updateOta(s){
+ otaInfo=s.ota;otaJournal=s.journal;otaMqtt=s.mqtt;
+ if(otaInfo){
+  $('otaInstalled').textContent='v'+otaInfo.version;
+  $('otaPhase').textContent=otaInfo.trial?'Validation en cours':({'idle':'Prêt','receiving':'Transfert en cours','verified':'Paquet vérifié','error':'Erreur'}[otaInfo.phase]||otaInfo.phase);
+  $('otaProgress').max=otaInfo.total||1;$('otaProgress').value=otaInfo.received||0;
+  if(otaInfo.error)otaNote(otaInfo.error);
+ }
+ otaButtons();
+}
+function otaButtons(){
+ const allowed=!!otaInfo&&!otaInfo.trial&&!busy;
+ const ready=allowed&&otaMqtt&&otaJournal?.checked===15&&!otaJournal.fault;
+ $('otaCheck').disabled=busy;
+ $('otaDownload').disabled=!(allowed&&otaManifest&&otaManifest.protocol===otaInfo.protocol&&['idle','error'].includes(otaInfo.phase));
+ $('otaInstall').disabled=!(ready&&otaToken&&otaInfo.phase==='verified');
+ $('otaCancel').disabled=!(allowed&&['receiving','verified','error'].includes(otaInfo.phase));
+ $('otaRollback').disabled=!(ready&&otaInfo.rollback);
+ $('otaRestart').disabled=!ready;
+ $('otaClose').disabled=busy;
+}
+async function otaPost(payload){
+ const key=$('otaKey').value;if(!key)throw Error('Saisir la clé de modification.');
+ const response=await fetch('/ota',{method:'POST',headers:{'X-Edit-Key':key},body:JSON.stringify(payload),signal:AbortSignal.timeout?.(30000)});
+ if(response.status===403)throw Error('Clé refusée ou lecture seule.');
+ const data=await response.json();
+ if(!response.ok)throw Error(data.error||'Requête OTA refusée.');
+ return data
+}
+async function otaTask(fn){
+ if(busy)return;busy=true;otaButtons();
+ try{await fn()}catch(err){otaNote(err.message||'Opération interrompue. Annuler le paquet si nécessaire.')}
+ finally{busy=false;otaButtons()}
+}
+$('maintenanceNav').onclick=()=>{$('maintenance').showModal();otaButtons()};
+$('otaClose').onclick=()=>$('maintenance').close();
+$('maintenance').onclose=()=>{$('otaKey').value=''};
+$('maintenance').oncancel=e=>{if(busy)e.preventDefault()};
+$('otaCheck').onclick=()=>otaTask(async()=>{
+ otaManifest=null;$('otaAvailable').textContent='—';otaNote('Lecture du manifeste GitHub…');
+ const response=await fetch(otaManifestUrl,{cache:'no-store',signal:AbortSignal.timeout?.(20000)});
+ if(!response.ok)throw Error('Manifeste GitHub indisponible.');
+ const m=await response.json();
+ if(!/^[a-f0-9]{40}$/.test(m.commit)||!/^\d+\.\d+\.\d+$/.test(m.version)||!Array.isArray(m.files)||m.files.length!==10)throw Error('Manifeste invalide.');
+ if(m.protocol!==otaInfo?.protocol)throw Error('Protocole incompatible : mise à jour USB requise.');
+ const compare=(a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++){if(x[i]!==y[i])return x[i]-y[i]}return 0};
+ if(compare(m.version,otaInfo.version)<0)throw Error('Version GitHub antérieure : utiliser la restauration locale.');
+ otaManifest=m;$('otaAvailable').textContent='v'+m.version;
+ otaNote(m.version===otaInfo.version?'Version identique : réinstallation possible pour tester l’OTA.':'Mise à jour disponible.');
+});
+$('otaDownload').onclick=()=>otaTask(async()=>{
+ const m=otaManifest;
+ if(!m)throw Error('Vérifier GitHub d’abord.');
+ const result=await otaPost({op:'begin',manifest:m});otaToken=result.token;
+ otaInfo.phase='receiving';let done=0,total=m.files.reduce((n,f)=>n+f[1],0);
+ $('otaProgress').max=total;$('otaProgress').value=0;
+ for(const [name,size,hash] of m.files){
+  if(!/^[a-z_]+\.(py|html)$/.test(name)||!Number.isInteger(size)||size<=0||size>262144||!/^[a-f0-9]{64}$/.test(hash))throw Error('Entrée de manifeste invalide.');
+  otaNote('Transfert : '+name);
+  const response=await fetch(otaRoot+m.commit+'/source/'+name,{cache:'no-store',signal:AbortSignal.timeout?.(30000)});
+  if(!response.ok)throw Error('Téléchargement impossible : '+name);
+  const bytes=new Uint8Array(await response.arrayBuffer());
+  if(bytes.length!==size)throw Error('Taille incorrecte : '+name);
+  for(let offset=0;offset<size;offset+=768){
+   const block=bytes.subarray(offset,offset+768);
+   await otaPost({op:'chunk',token:otaToken,name,offset,data:btoa(String.fromCharCode(...block))});
+   done+=block.length;$('otaProgress').value=done;
+  }
+ }
+ await otaPost({op:'finish',token:otaToken});otaInfo.phase='verified';
+ otaNote('Tous les fichiers sont vérifiés sur l’ESP32. Installer lorsque les compteurs sont au repos.');
+});
+$('otaCancel').onclick=()=>otaTask(async()=>{await otaPost({op:'cancel'});otaToken=null;otaInfo.phase='idle';otaNote('Paquet annulé.');await refresh()});
+function otaReboot(op,label){
+ return otaTask(async()=>{
+  if(!confirm(label+' ? Les impulsions pendant le redémarrage peuvent être perdues.'))return;
+  await otaPost({op,token:otaToken});otaToken=null;
+  otaNote('Demande acceptée. Préparation et redémarrage… La validation peut prendre jusqu’à 3 minutes.');
+  otaInfo.phase='idle';
+  // Le serveur peut rester joignable pendant la préparation. La confirmation finale vient de /state.
+ })
+}
+$('otaInstall').onclick=()=>otaReboot('install','Installer la version vérifiée');
+$('otaRollback').onclick=()=>otaReboot('rollback','Restaurer la sauvegarde précédente');
+$('otaRestart').onclick=()=>otaReboot('restart','Redémarrer l’ESP32');
 async function refresh(){
  try{const res=await fetch('/state',{signal:AbortSignal.timeout?.(15000)});if(!res.ok)throw Error();render(await res.json())}
  catch{$('link').textContent='Hors ligne';$('link').style.color='#ffa889';$('status').className='status offline';$('status').textContent='Dernières valeurs reçues · données figées'}
