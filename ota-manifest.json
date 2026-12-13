@@ -1,12 +1,12 @@
 {
   "protocol": 1,
-  "version": "1.6.1",
-  "commit": "a6523a0108e5283b2076a3413d4f617b4f4a607b",
+  "version": "1.6.2",
+  "commit": "b60cc809ebffe3efaaedab6ebfd4bdb843543f20",
   "files": [
     [
       "app.py",
-      19071,
-      "e544cb83b603425898e8235afef0bc0014759ce1dc96466196006e573e4285b5"
+      23459,
+      "cc1e6d0157f3749103c46b27caa9bc629583f8c3a6e54539bb8ad6bdaa0e469d"
     ],
     [
       "channels.py",
@@ -15,18 +15,18 @@
     ],
     [
       "dashboard.py",
-      7652,
-      "44635475463962e0c3c109d57538c03cb32985949d12881c9616d2bcf76492ad"
+      8970,
+      "bcf7a297596a26d3feb5aa75076b98fd376f297c25aaf569fb74be54e5c5ba9a"
     ],
     [
       "index.html",
-      25739,
-      "31c2ddd72b50afd130fb6699a52e223162e70c11b4ac8219cbe7eb0d3f41d1b0"
+      27134,
+      "2bc9839c0309c22ae801cf5fc68fdf4a033d37df7054c6410b490a9bd5c81a19"
     ],
     [
       "index_store.py",
-      11751,
-      "75ebb7f6a4f4a9a6741032e4f9f7fe98cf2fabdb41100ea831d7143d8b9e7c71"
+      12561,
+      "8bbbf86c33066a398f19043201e5900e94581616523fd7d423ffa923c0800876"
     ],
     [
       "meters.py",
@@ -40,8 +40,8 @@
     ],
     [
       "ota.py",
-      6051,
-      "07e09ba8b5ed6646e9a161cdd954f44c4208077e73ce9b574a1b8dfc653000da"
+      6373,
+      "ec1523ec947e801da10c5228ff17a360824ed772aa55f05d00e38220d61f1a1d"
     ],
     [
       "pulses.py",
@@ -50,8 +50,8 @@
     ],
     [
       "restore.py",
-      7226,
-      "497abecd4e97b5f20ab9c69aa83362ba372ace17f3aaef5adb01a4aa01d40b32"
+      7341,
+      "0fbc8c9b2c1d0c359bcb24b14d13b95c1367edf833b4621413b6c1be30976384"
     ]
   ]
 }
