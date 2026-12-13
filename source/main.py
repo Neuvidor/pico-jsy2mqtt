@@ -11,7 +11,7 @@ if DEBUG:
     print("main.py - Starting...")
     
 # --------------- LED ---------------- #
-led = Pin("LED", Pin.OUT)
+led = Pin(LED_PIN, Pin.OUT)
 
 def led_blink(duration_ms=200, repeat=3, interval_ms=200):
     for _ in range(repeat):
@@ -39,7 +39,7 @@ def connect_wifi():
     for i in range(3):
         led_blink(duration_ms=500, repeat=1, interval_ms=500)
     if DEBUG:
-        print("=> WIFI_SSID:", WIFI_SSID,", WIFI_PASSWORD:", WIFI_PASSWORD)
+        print("Interface WiFi active")
     wlan.connect(WIFI_SSID, WIFI_PASSWORD)
     timeout = time.time() + 10  # max 10 secondes de tentative
     while not wlan.isconnected() and time.time() < timeout:
@@ -56,12 +56,11 @@ def connect_wifi():
 
 # ---------------- MQTT --------------------- #
 def connect_mqtt():
-    client = MQTTClient(MQTT_CLIENT_NAME, MQTT_BROKER, port=MQTT_PORT, user=MQTT_USER, password=MQTT_PASSWORD)
+    client = MQTTClient(MQTT_CLIENT_NAME.encode(), MQTT_BROKER, port=MQTT_PORT, user=MQTT_USER.encode() if MQTT_USER else None, password=MQTT_PASSWORD.encode() if MQTT_USER else None)
     print("-----------------------------------------------------------")
     print("Connexion MQTT...")
     if DEBUG:
         print("=> MQTT_CLIENT_NAME:", MQTT_CLIENT_NAME, " , MQTT_BROKER:", MQTT_BROKER," , MQTT_PORT:", MQTT_PORT)
-        print("=> MQTT_USER:", MQTT_USER, " , MQTT_PASSWORD:", MQTT_PASSWORD)
     for i in range(3):
         led_blink(duration_ms=500, repeat=1, interval_ms=500)
     #led_blink(duration_ms=500, repeat=3, interval_ms=500)
@@ -88,11 +87,11 @@ def loop(modbus, mqtt_client):
         if data:
             for k, v in data.items():
                 if k not in last_values or last_values[k] != v:
-                    last_values[k] = v
                     topic = f"{MQTT_TOPIC_BASE}/{k}"
                     payload = str(v)
                     try:
-                        mqtt_client.publish(topic, payload)
+                        mqtt_client.publish(topic.encode(), payload.encode())
+                        last_values[k] = v
                         if DEBUG:
                             print("Publié MQTT:", topic, "=>", payload)
                         led.off()
@@ -107,7 +106,7 @@ def main():
     wlan = connect_wifi()
     if not wlan:
         return
-    uart = UART(0, tx=Pin(TX_PIN), rx=Pin(RX_PIN))
+    uart = UART(UART_ID, baudrate=9600, bits=8, parity=None, stop=1, tx=Pin(TX_PIN), rx=Pin(RX_PIN), timeout=100, timeout_char=15)
     modbus = ModbusJSY(uart, DEBUG)
     modbus.scan()
     mqtt_client = connect_mqtt()
