@@ -45,6 +45,9 @@ with patch.dict(sys.modules, {"machine": machine}):
         return j
 
     first = boot()
+    assert not first.ready
+    first.restore((0, 0, 0, 0))
+    assert first.ready
     assert first.saved == (0, 0, 0, 0)
     for i, counter in enumerate(first.counters):
         handler = counter.pin.irq.call_args.kwargs["handler"]
@@ -52,7 +55,7 @@ with patch.dict(sys.modules, {"machine": machine}):
             counter.base += 1
             handler(counter.pin)
             handler(counter.pin)
-    assert rtc.writes == 10
+    assert rtc.writes == 11
     second = boot()
     assert tuple(c.count() for c in second.counters) == (1, 2, 3, 4)
     second.counters[0].base += 1
@@ -60,15 +63,12 @@ with patch.dict(sys.modules, {"machine": machine}):
     assert boot().saved == (2, 2, 3, 4)
     machine.I2C.assert_not_called()
     # Corruption de la dernière copie puis de la précédente.
-    rtc.image = rtc.image[:-1] + bytes([rtc.image[-1] ^ 1])
+    rtc.image = bytes([rtc.image[0] ^ 1]) + rtc.image[1:]
     assert boot().saved == (1, 2, 3, 4)
     rtc.image = b"x" * 80
-    try:
-        boot()
-    except ValueError:
-        assert rtc.image == b"x" * 80
-    else:
-        raise AssertionError("corruption ignorée")
+    assert not boot().ready and rtc.image == b"x" * 80
+    rtc.image = b"truncated"
+    assert not boot().ready
     rtc.image = b""
     assert boot().saved == (0, 0, 0, 0)
     fram = Journal(storage("fram", 80))

@@ -154,7 +154,7 @@ function render(s){
  line(card,n,fmt(get(k),precision)+' '+u)
  });
  $('pulses').textContent='';
- for(let i=1;i<=4;i++){const k='pulse/'+i+'/';line($('pulses'),'Compteur '+i,String(d[k+'total']??'—').replace('.',',')+' '+(d[k+'unit']||''))}
+ for(let i=1;i<=4;i++){const k='pulse/'+i+'/';line($('pulses'),'Compteur '+i,d[k+'total']==null?'Attente MQTT':String(d[k+'total']).replace('.',',')+' '+(d[k+'unit']||''))}
 }
 $('prefs').onclick=()=>$('settings').showModal();
 $('back').onclick=()=>$('settings').close();

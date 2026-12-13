@@ -19,6 +19,7 @@ class PulseInput:
         self.unit = unit
         self.prefix = "pulse/%d/" % (number + 1)
         self.base = 0
+        self.offset = 0
         self.mask = PCNT.IRQ_MAX
         self.edge = edge
         self.pin = pin = Pin(gpio, Pin.IN, Pin.PULL_UP)
@@ -39,7 +40,7 @@ class PulseInput:
             raw = self.hw.value()
             if base == self.base:
                 break
-        return base + raw
+        return self.offset + base + raw
 
     def snapshot(self, data):
         count = self.count()

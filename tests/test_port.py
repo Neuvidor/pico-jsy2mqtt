@@ -14,7 +14,9 @@ pin = Mock(side_effect=lambda n, *args: n if not args else Mock())
 pin.OUT = 1
 machine = Mock(Pin=pin)
 machine.UART.return_value = uart
-machine.RTC.return_value.memory.return_value = b""
+from index_store import crc, SLOT
+raw = b"P1" + struct.pack("<IQQQQ", 1, 0, 0, 0, 0)
+machine.RTC.return_value.memory.return_value = bytes(SLOT) + raw + crc(raw)
 wifi = Mock()
 wifi.WLAN.return_value.isconnected.side_effect = iter([False, False] + [True] * 30)
 mqtt = Mock()
@@ -72,13 +74,14 @@ uart.init.assert_called_with(baudrate=9600)
 assert uart.write.call_args.args[0][:6] == b"\x02\x03\x00\x48\x00\x0e"
 wifi.WLAN.return_value.connect.assert_called_once()
 client.connect.assert_called_once()
+assert mqtt.MQTTClient.call_count == 1
 messages = [call.args for call in client.publish.call_args_list]
-assert len(dict(messages)) == 29
+assert len(dict(messages)) == 30
 import hashlib
 with open("source/main.py", "rb") as source:
     main_bytes = source.read()
 expected = hashlib.sha1(b"blob %d\0" % len(main_bytes) + main_bytes).hexdigest()[:12]
-assert messages[:2] == [(b"JSY-MK-194G/version", b"1.2.2"),
+assert messages[:2] == [(b"JSY-MK-194G/version", b"1.2.3"),
                         (b"JSY-MK-194G/main_git_blob", expected.encode())]
 assert all(call.kwargs == {"retain": True} for call in client.publish.call_args_list)
 messages = [item for item in messages[2:] if not item[0].endswith(b"/status")]

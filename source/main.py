@@ -6,7 +6,7 @@ from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
-PROJECT_VERSION = "1.2.2"
+PROJECT_VERSION = "1.2.3"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 
@@ -140,13 +140,17 @@ def close_client(client):
             pass
 
 
-def connect_mqtt():
-    client = MQTTClient(
-        MQTT_CLIENT_NAME.encode(), MQTT_BROKER, port=MQTT_PORT,
+def mqtt_client(suffix=""):
+    return MQTTClient(
+        (MQTT_CLIENT_NAME + suffix).encode(), MQTT_BROKER, port=MQTT_PORT,
         user=MQTT_USER.encode() if MQTT_USER else None,
         password=MQTT_PASSWORD.encode() if MQTT_USER else None,
         keepalive=2 * MQTT_PING_S,
     )
+
+
+def connect_mqtt():
+    client = mqtt_client()
     try:
         client.set_last_will((MQTT_TOPIC_BASE + "/status").encode(), b"offline", retain=True)
         client.connect(timeout=MQTT_TIMEOUT_S)
@@ -163,7 +167,13 @@ def check_ping(client):
         raise OSError("PINGRESP absent ou invalide")
 
 
-def supervise(wlan, modbus, counters=(), web=None):
+def snapshot_counters(data, counters, journal):
+    if journal is None or journal.ready:
+        for counter in counters:
+            counter.snapshot(data)
+
+
+def supervise(wlan, modbus, counters=(), web=None, journal=None):
     import channels
     rows = None if web else channels.load()
     client = None
@@ -192,14 +202,20 @@ def supervise(wlan, modbus, counters=(), web=None):
                 js_online = None
                 misses = 0
                 announce = True
+                last_attempt = None
+                pulse_status = None
                 led.on()
 
         if client is not None:
             started = time.ticks_ms()
+            if journal is not None and not journal.ready:
+                if last_attempt is None or time.ticks_diff(started, last_attempt) >= 30000:
+                    from restore import recover
+                    last_attempt = started
+                    recover(mqtt_client("-restore"), MQTT_TOPIC_BASE, journal)
             data = modbus.read_data() or {}
             valid = bool(data)
-            for counter in counters:
-                counter.snapshot(data)
+            snapshot_counters(data, counters, journal)
             if web:
                 web.poll(data, True, last_values)
             active = web.rows if web else rows
@@ -221,6 +237,9 @@ def supervise(wlan, modbus, counters=(), web=None):
                 if valid and not js_online:
                     retained(client, "modbus/status", b"online")
                     js_online = True
+                if journal is not None and pulse_status != journal.ready:
+                    retained(client, "pulse/status", b"online" if journal.ready else b"offline")
+                    pulse_status = journal.ready
                 if announce:
                     retained(client, "status", b"online")
                     announce = False
@@ -244,8 +263,7 @@ def supervise(wlan, modbus, counters=(), web=None):
                     if not wlan.isconnected():
                         break
                     raw = modbus.read_data() or {}
-                    for counter in counters:
-                        counter.snapshot(raw)
+                    snapshot_counters(raw, counters, journal)
                     web.poll(raw, False, last_values)
                     time.sleep_ms(500)
             else:
@@ -257,8 +275,8 @@ def supervise(wlan, modbus, counters=(), web=None):
 
 def main():
     from pulses import build_inputs
-    from index_store import Journal, storage
-    journal = Journal(storage(INDEX_STORAGE, FRAM_ADDRESS))
+    from index_store import startup_journal, RTCStorage
+    journal = startup_journal(INDEX_STORAGE, FRAM_ADDRESS)
     counters = build_inputs(PULSE_INPUTS, (TX_PIN, RX_PIN, LED_PIN, 21, 22))
     journal.attach(counters)
     wlan = network.WLAN(network.STA_IF)
@@ -270,10 +288,10 @@ def main():
     if WEB_PORT:
         from dashboard import Dashboard
         try:
-            web = Dashboard(WEB_PORT, WEB_EDIT_KEY, INDEX_STORAGE, PROJECT_VERSION)
+            web = Dashboard(WEB_PORT, WEB_EDIT_KEY, "rtc" if isinstance(journal.backend, RTCStorage) else "fram", PROJECT_VERSION)
         except OSError as error:
             print("Serveur Web indisponible", error)
-    supervise(wlan, modbus, counters, web)
+    supervise(wlan, modbus, counters, web, journal)
 
 
 if __name__ == "__main__":

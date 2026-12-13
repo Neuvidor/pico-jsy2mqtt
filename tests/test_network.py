@@ -41,7 +41,7 @@ wlan = scenario([sample, sample, Done()], [first, second],
                 [True, False, False, True, True, True])
 wlan.connect.assert_called_once()
 for connection in (first, second):
-    connection.publish.assert_any_call(b"JSY-MK-194G/version", b"1.2.2", retain=True)
+    connection.publish.assert_any_call(b"JSY-MK-194G/version", b"1.2.3", retain=True)
     connection.publish.assert_any_call(b"JSY-MK-194G/main_git_blob", app["MAIN_BLOB"].encode(), retain=True)
 first.sock.close.assert_called_once()
 assert first.publish.call_count == second.publish.call_count == 17
@@ -125,3 +125,36 @@ assert not app["changed"]("ch1_voltage", 229.2, 229.0)
 assert app["changed"]("ch1_voltage", 229.3, 229.0)
 assert app["changed"]("pulse/1/count", 11, 10)
 print("OK - Last Will, états distincts, reprise JSY, seuils et retrait retained")
+
+# Première session sans index, nouvelle tentative après 30 s, reconnexion à chaud.
+from test_restore import boot, Memory, reader, partial, complete
+journal = boot(Memory())
+first, second = Mock(), Mock()
+first.sock.read.return_value = b"\xd0\x00"
+second.sock.read.return_value = b"\xd0\x00"
+mqtt.MQTTClient.side_effect = [first, reader(partial), reader(complete), second]
+clock.ticks_diff.return_value = 30000
+wlan = Mock()
+wlan.isconnected.side_effect = [True, True, False, True, True]
+bus = Mock()
+def sample_cold():
+    if bus.read_data.call_count == 1:
+        journal.counters[2].hw.value.return_value = 2
+    if bus.read_data.call_count == 2:
+        assert journal.ready
+        assert all(not c.args[0].endswith(b"/count") for c in first.publish.call_args_list)
+    if bus.read_data.call_count > 3:
+        raise Done()
+    return {"frequency": 50}
+bus.read_data.side_effect = sample_cold
+try:
+    run(wlan, bus, journal.counters, None, journal)
+except Done:
+    pass
+client = first
+assert payloads("pulse/status") == [b"offline", b"online"]
+assert payloads("frequency") == [b"50"]
+for client in (first, second):
+    assert payloads("pulse/3/count") == [b"1252"]
+    assert payloads("pulse/3/total") == [b"313.00"]
+print("OK - aucun zéro provisoire, reprise après 30 s, aucune double addition")
