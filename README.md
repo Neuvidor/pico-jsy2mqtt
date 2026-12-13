@@ -96,7 +96,7 @@ Ancien montage 10 kΩ / 1 kΩ / 4,7 µF, conservé pour référence : [PDF](docs
 
 ## V1.4.0 · Mise à jour Wi-Fi depuis Maintenance
 
-**Installation initiale USB obligatoire** depuis V1.3.0 : relever les index, arrêter les écoulements, conserver config.py et les données de sauvegarde. Télécharger ensemble les six fichiers suivants depuis la branche esp32-micropython : app.py, ota_boot.py, ota.py, dashboard.py, index.html, main.py. Les autres fichiers de la V1.3.0 sont compatibles. Ne pas effacer la Flash. Le lanceur main.py et ota_boot.py sont stables et ne seront pas remplacés par OTA.
+**Installation initiale USB obligatoire** depuis V1.3.0 : relever les index, arrêter les écoulements, conserver config.py et les données de sauvegarde. Télécharger ensemble les six fichiers suivants depuis la branche esp32-micropython : app.py, ota_boot.py, ota.py, dashboard.py, index.html, main.py. Les autres fichiers de la V1.3.0 sont compatibles. Depuis V1.2.6, ajouter meters.py (nouveau depuis V1.3.0) ; par prudence, télécharger et transférer l'ensemble des dix fichiers applicatifs et les deux fichiers du lanceur. Ne pas effacer la Flash. Le lanceur main.py et ota_boot.py sont stables et ne seront pas remplacés par OTA.
 
 Depuis le répertoire source sur Windows :
 
@@ -128,7 +128,7 @@ Conserver la clé WEB_EDIT_KEY privée et non vide dans config.py. Si nécessair
 
 ### Publication d'une version
 
-Incrémenter PROJECT_VERSION dans app.py. Après commit des sources, exécuter `python3 tools/build_ota_manifest.py HEAD` puis publier ota-manifest.json dans un commit distinct sur esp32-micropython. Le manifeste pointe vers le commit source précédent, jamais vers la branche mutable pour le contenu des fichiers. Pour vérifier le mécanisme hors carte : `python3 tests/test_ota.py`. Sur carte, tester une réinstallation, la coupure pendant le transfert, le retour arrière et la conservation des index avant utilisation en production.
+Incrémenter PROJECT_VERSION dans app.py. Après commit des sources, exécuter `python3 tools/build_ota_manifest.py HEAD` puis publier ota-manifest.json dans un commit distinct sur esp32-micropython. Le manifeste pointe vers le commit source précédent, jamais vers la branche mutable pour le contenu des fichiers. Pour vérifier le mécanisme hors carte : `python3 tests/test_ota.py`. Test OTA exécuté sous CPython sur copies dont les SHA Git correspondent au dépôt : transfert, contrôle SHA-256, rejet des fichiers protégés, dix interruptions après remplacement d'un fichier actif, corruption du paquet, annulation et retour arrière. Le flush physique os.sync a été simulé ; ces tests ne qualifient ni LittleFS, ni le matériel, ni le Wi-Fi. Sur carte, tester une réinstallation, la coupure pendant le transfert, le retour arrière et la conservation des index avant utilisation en production.
 
 ## V1.3.0 · Personnalisation des quatre compteurs
 
