@@ -159,11 +159,12 @@ def clear_disabled_pulses(client, rows, cache, journal):
             # Effacer aussi les alias historiques que restore pourrait relire.
             for field in ("status", "name", "factor", "unit"):
                 retained(client, prefix+field, b"")
-            for field in ("raw_count", "value", "revision"):
-                confirmed(client, prefix+field, b"")
+            # Supprimer les anciennes copies avant les nouvelles pour éviter
+            # qu'une coupure au milieu du nettoyage ressuscite un ancien index.
             for field in ("count", "total"):
-                # Les clés internes count/total sont mappées : ici chemin brut.
                 confirmed(client, prefix+field, b"", literal=True)
+            for field in ("value", "raw_count", "revision"):
+                confirmed(client, prefix+field, b"")
             cache[marker] = True
 
 

@@ -56,6 +56,15 @@ class Dashboard:
     def elapsed(now, old):
         return time.ticks_diff(now, old) if hasattr(time, "ticks_diff") else now-old
 
+    @staticmethod
+    def equal(a, b):
+        if len(a) != len(b):
+            return False
+        diff = 0
+        for x,y in zip(a,b):
+            diff |= x ^ y
+        return diff == 0
+
     def authorized(self, headers, touch=False):
         token = getattr(self, "session", None)
         if not self.key or not token:
@@ -64,7 +73,7 @@ class Dashboard:
         if self.elapsed(now, self.session_at) >= 1800000:
             self.session = None
             return False
-        if headers.get(b"x-session") != token.encode():
+        if not self.equal(headers.get(b"x-session", b""), token.encode()):
             return False
         if touch:
             self.session_at = now
@@ -135,7 +144,7 @@ class Dashboard:
                     return self.reply(client, "429 Too Many Requests", b"{}")
                 self.login_failures = 0
             key = request.get("key") if type(request) is dict else None
-            if not self.key or type(key) is not str or key != self.key:
+            if not self.key or type(key) is not str or not self.equal(key.encode(), self.key.encode()):
                 self.login_failures += 1
                 self.login_at = now
                 return self.reply(client, "403 Forbidden", b"{}")
