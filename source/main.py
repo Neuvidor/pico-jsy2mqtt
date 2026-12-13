@@ -6,7 +6,7 @@ from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
-PROJECT_VERSION = "1.2.4"
+PROJECT_VERSION = "1.2.5"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 
@@ -63,6 +63,21 @@ def indicate_batch():
     led_timer.init(mode=Timer.ONE_SHOT, period=50, callback=led_ready)
 
 
+def confirmed(client, key, payload):
+    """Un seul PUBLISH QoS 1 en vol, délai de socket conservé pendant PUBACK."""
+    import struct
+    from restore import encode_length, read_exact
+    topic = (MQTT_TOPIC_BASE + "/" + key).encode()
+    client.pid = client.pid % 65535 + 1
+    pid = struct.pack(">H", client.pid)
+    body = struct.pack(">H", len(topic)) + topic + pid + payload
+    frame = b"\x33" + encode_length(len(body)) + body
+    if client.sock.write(frame) != len(frame):
+        raise OSError("Publication MQTT incomplète")
+    if read_exact(client.sock, 4) != b"\x40\x02" + pid:
+        raise OSError("Acquittement MQTT invalide")
+
+
 def retained(client, key, payload):
     client.publish((MQTT_TOPIC_BASE + "/" + key).encode(), payload, retain=True)
 
@@ -88,7 +103,7 @@ def changed(key, value, previous):
     return abs(round(value * scale) - round(previous * scale)) >= step
 
 
-def publish_batch(client, data, rows, cache):
+def publish_batch(client, data, rows, cache, journal=None):
     sent = False
     for i, row in enumerate(rows):
         prefix = "ch%d_" % (i + 1)
@@ -100,7 +115,18 @@ def publish_batch(client, data, rows, cache):
     for key, value in data.items():
         if key in cache and not changed(key, value, cache[key]):
             continue
-        retained(client, key, str(value).encode())
+        payload = str(value).encode()
+        if key.startswith("pulse/") and (key.endswith("/count") or key.endswith("/total")):
+            if key.endswith("/count") and journal is not None:
+                import binascii
+                i = int(key.split("/")[1]) - 1
+                token = binascii.hexlify(journal.operations[i])
+                # Un même cumul représente la même révision, même après reconnexion.
+                revision = str(journal.revision(i, value)).encode()
+                confirmed(client, key[:-5] + "revision", revision + b":" + payload + b":" + token)
+            confirmed(client, key, payload)
+        else:
+            retained(client, key, payload)
         cache[key] = value
         sent = True
         if DEBUG:
@@ -161,7 +187,7 @@ def connect_mqtt():
 
 
 def check_ping(client):
-    # Session propre, publication QoS 0 sans abonnement : seul PINGRESP est attendu.
+    # Session sans abonnement ni PUBACK en attente : seul PINGRESP est attendu.
     client.ping()
     if client.sock.read(2) != b"\xd0\x00":
         raise OSError("PINGRESP absent ou invalide")
@@ -169,7 +195,7 @@ def check_ping(client):
 
 def snapshot_counters(data, counters, journal):
     for i, counter in enumerate(counters):
-        if journal is None or journal.mask & (1 << i):
+        if journal is None or journal.checked & (1 << i):
             counter.snapshot(data)
 
 
@@ -210,7 +236,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
 
         if client is not None:
             started = time.ticks_ms()
-            if journal is not None and not journal.ready:
+            if journal is not None and journal.needs_check:
                 if last_attempt is None or time.ticks_diff(started, last_attempt) >= 30000:
                     from restore import recover
                     last_attempt = started
@@ -237,13 +263,19 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                             del last_values[key]
                 if journal is not None and journal.protected and not journal.marked:
                     journal.protect()
-                publish_batch(client, data, active, last_values)
+                publish_batch(client, data, active, last_values, journal)
                 if valid and not js_online:
                     retained(client, "modbus/status", b"online")
                     js_online = True
-                if journal is not None and pulse_status != journal.ready:
-                    retained(client, "pulse/status", b"online" if journal.ready else b"offline")
-                    pulse_status = journal.ready
+                if journal is not None and pulse_status != journal.checked:
+                    for i in range(4):
+                        bit = 1 << i
+                        if pulse_status is None or (pulse_status ^ journal.checked) & bit:
+                            retained(client, "pulse/%d/status" % (i+1),
+                                     b"online" if journal.checked & bit else b"offline")
+                    if pulse_status is None or (pulse_status == 15) != (journal.checked == 15):
+                        retained(client, "pulse/status", b"offline" if journal.needs_check else b"online")
+                    pulse_status = journal.checked
                 if announce:
                     retained(client, "status", b"online")
                     announce = False
@@ -305,3 +337,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

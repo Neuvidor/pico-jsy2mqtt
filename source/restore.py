@@ -45,21 +45,23 @@ def packet(sock, limit):
 def read_counts(sock, prefix, journal, version):
     # Le callback standard umqtt.simple ne fournit pas le bit RETAIN.
     topics = [(prefix + "/pulse/%d/count" % i).encode() for i in range(1, 5)]
+    revisions = [(prefix + "/pulse/%d/revision" % i).encode() for i in range(1, 5)]
     probe = (prefix + "/version").encode()
     sock.settimeout(2)
-    subscribe(sock, 1, topics)
+    subscribe(sock, 1, topics + revisions)
     start = time.ticks_ms()
-    values = [None]*4
+    values = [None]*8
     seen = set()
+    numbers = [None]*4
     ack = probe_ack = verified = ping = False
     for _ in range(20):
         if time.ticks_diff(time.ticks_ms(), start) >= 5000:
             break
         op, message = packet(sock, len(topics[0])+128)
         if op == 0x90:
-            if not ack and message == b"\0\1\0\0\0\0":
+            if not ack and message == b"\0\1" + bytes(8):
                 ack = True
-                if len(seen) < 4:
+                if len(seen) < 8:
                     subscribe(sock, 2, [probe])
             elif ack and not probe_ack and message == b"\0\2\0":
                 probe_ack = True
@@ -74,14 +76,23 @@ def read_counts(sock, prefix, journal, version):
                 verified = op == 0x31 and payload == version.encode()
                 if not verified:
                     raise ValueError("Version retenue non confirmée")
-            elif topic in topics:
-                # Toute trace d'un ancien compteur interdit l'initialisation.
+            elif topic in topics or topic in revisions:
                 journal.protect()
-                i = topics.index(topic)
-                if i in seen:
-                    values[i] = None
-                elif (op == 0x31 and 1 <= len(payload) <= 20
-                      and all(48 <= b <= 57 for b in payload)):
+                i = (topics + revisions).index(topic)
+                if i in seen or op != 0x31:
+                    payload = b""
+                if i >= 4:
+                    parts = payload.split(b":", 2)
+                    if (len(parts) != 3 or len(parts[2]) != 32
+                            or not all(c in b"0123456789abcdef" for c in parts[2])
+                            or not 1 <= len(parts[0]) <= 20
+                            or not all(48 <= c <= 57 for c in parts[0])):
+                        payload = b""
+                    else:
+                        numbers[i-4] = int(parts[0].decode())
+                        payload = parts[1]
+                values[i] = None
+                if 1 <= len(payload) <= 20 and all(48 <= b <= 57 for b in payload):
                     value = int(payload.decode())
                     if value < 1 << 64:
                         values[i] = value
@@ -89,11 +100,11 @@ def read_counts(sock, prefix, journal, version):
             else:
                 raise ValueError("Topic inattendu")
         elif op == 0xd0 and not message and ping:
-            return tuple(values)
+            return reconcile(values, seen, numbers, journal)
         else:
             raise ValueError("Paquet MQTT inattendu")
-        if ack and len(seen) == 4:
-            return tuple(values)
+        if ack and len(seen) == 8:
+            return reconcile(values, seen, numbers, journal)
         if probe_ack and verified and not ping:
             if sock.write(b"\xc0\0") != 2:
                 raise OSError("PINGREQ incomplet")
@@ -101,11 +112,22 @@ def read_counts(sock, prefix, journal, version):
     raise OSError("Contrôle MQTT incomplet")
 
 
+def reconcile(values, seen, numbers, journal):
+    result = []
+    for i in range(4):
+        if not journal.checked & (1 << i) and numbers[i] is not None and values[i+4] is not None:
+            journal.revisions[i] = (numbers[i], values[i+4])
+        pair = [values[k] for k in (i, i+4) if k in seen]
+        # False est distinct d'un zéro entier et d'un topic absent (None).
+        result.append(False if None in pair else (max(pair) if pair else None))
+    return tuple(result)
+
+
 def recover(reader, prefix, journal, version):
     try:
         reader.connect(clean_session=True, timeout=3)
         counts = read_counts(reader.sock, prefix, journal, version)
-        if any(value is not None for value in counts):
+        if journal.mask or any(value is not None for value in counts):
             journal.restore(counts)
         elif not journal.protected:
             journal.empty_scan(time.ticks_ms())
@@ -122,3 +144,4 @@ def recover(reader, prefix, journal, version):
                 sock.close()
             except OSError:
                 pass
+

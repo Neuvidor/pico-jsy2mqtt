@@ -20,11 +20,19 @@ machine = Mock(Pin=pin)
 machine.UART.return_value = uart
 from index_store import crc, SLOT
 raw = b"P1" + struct.pack("<IQQQQ", 1, 0, 0, 0, 0)
-machine.RTC.return_value.memory.return_value = bytes(SLOT) + raw + crc(raw)
+rtc = [bytes(SLOT) + raw + crc(raw)]
+def rtc_memory(value=None):
+    if value is not None:
+        rtc[0] = bytes(value)
+    return rtc[0]
+machine.RTC.return_value.memory.side_effect = rtc_memory
 wifi = Mock()
 wifi.WLAN.return_value.isconnected.side_effect = iter([False, False] + [True] * 30)
 mqtt = Mock()
-client = mqtt.MQTTClient.return_value
+from test_restore import reader, wire
+from test_commission import empty
+client = wire(mqtt.MQTTClient.return_value)
+mqtt.MQTTClient.side_effect = [client, reader(empty)]
 pcnt = Mock()
 hardware = [Mock() for i in range(4)]
 for counter in hardware:
@@ -78,16 +86,16 @@ uart.init.assert_called_with(baudrate=9600)
 assert uart.write.call_args.args[0][:6] == b"\x02\x03\x00\x48\x00\x0e"
 wifi.WLAN.return_value.connect.assert_called_once()
 client.connect.assert_called_once()
-assert mqtt.MQTTClient.call_count == 1
+assert mqtt.MQTTClient.call_count == 2
 messages = [call.args for call in client.publish.call_args_list]
-assert len(dict(messages)) == 30
+assert len(dict(messages)) == 38
 import hashlib
 with open("source/main.py", "rb") as source:
     main_bytes = source.read()
 expected = hashlib.sha1(b"blob %d\0" % len(main_bytes) + main_bytes).hexdigest()[:12]
-assert messages[:2] == [(b"JSY-MK-194G/version", b"1.2.4"),
+assert messages[:2] == [(b"JSY-MK-194G/version", b"1.2.5"),
                         (b"JSY-MK-194G/main_git_blob", expected.encode())]
-assert all(call.kwargs == {"retain": True} for call in client.publish.call_args_list)
+assert all(call.kwargs.get("retain") for call in client.publish.call_args_list)
 messages = [item for item in messages[2:] if not item[0].endswith(b"/status")]
 assert dict(messages)[b"JSY-MK-194G/pulse/4/count"] == b"0"
 messages = [item for item in messages if b"/pulse/" not in item[0]]
@@ -96,3 +104,4 @@ assert dict(messages[:13])[b"JSY-MK-194G/ch1_power"] == b"-230"
 assert dict(messages)[b"JSY-MK-194G/ch2_power"] == b"460"
 assert messages[-1] == (b"JSY-MK-194G/ch1_power", b"-220")
 print("OK - UART2, scan, Wi-Fi, MQTT, 13 mesures, signe et déduplication")
+

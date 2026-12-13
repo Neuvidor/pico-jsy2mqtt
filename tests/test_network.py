@@ -45,7 +45,7 @@ wlan = scenario([sample, sample, Done()], [first, second],
                 [True, False, False, True, True, True])
 wlan.connect.assert_called_once()
 for connection in (first, second):
-    connection.publish.assert_any_call(b"JSY-MK-194G/version", b"1.2.4", retain=True)
+    connection.publish.assert_any_call(b"JSY-MK-194G/version", b"1.2.5", retain=True)
     connection.publish.assert_any_call(b"JSY-MK-194G/main_git_blob", app["MAIN_BLOB"].encode(), retain=True)
 first.sock.close.assert_called_once()
 assert first.publish.call_count == second.publish.call_count == 17
@@ -85,11 +85,12 @@ print("OK - Wi-Fi, MQTT, PINGRESP, republication, seuils de redémarrage")
 # Wi-Fi absent, puis cinq refus MQTT, puis reprise sans JSY.
 pulse = Mock()
 pulse.snapshot.side_effect = lambda data: data.update({"pulse/1/count": 42})
-online = Mock()
+from test_restore import wire
+online = wire(Mock())
 online.sock.read.return_value = b"\xd0\x00"
 scenario([None, Done()], clients + [online], [False]*13 + [True]*20, [pulse])
 machine.reset.assert_not_called()
-online.publish.assert_any_call(b"JSY-MK-194G/pulse/1/count", b"42", retain=True)
+online.publish.assert_any_call(b"JSY-MK-194G/pulse/1/count", b"42", retain=True, qos=1)
 print("OK - reprise réseau avec index, même sans JSY")
 
 metadata_error = Mock()
@@ -99,7 +100,7 @@ scenario([{"frequency": 50}, Done()], [metadata_error])
 metadata_error.publish.assert_any_call(b"JSY-MK-194G/frequency", b"50", retain=True)
 print("OK - reconnexion, version MQTT retenue et échec de publication simulé")
 
-client = Mock()
+client = wire(Mock())
 stable = {"ch1_power": 42, "ch2_power": -4, "frequency": 50}
 scenario([stable, stable, None, stable, None, None, None, None, stable, Done()], [client], counters=[pulse])
 client.set_last_will.assert_called_once_with(b"JSY-MK-194G/status", b"offline", retain=True)
@@ -112,7 +113,7 @@ assert payloads("modbus/status") == [b"online", b"offline", b"online"]
 assert payloads("pulse/1/count") == [b"42"]
 assert payloads("ch1_power") == [b"42", b"42"]
 assert payloads("frequency") == [b"50", b"50"]
-assert all(c.kwargs == {"retain": True} for c in client.publish.call_args_list)
+assert all(c.kwargs.get("retain") for c in client.publish.call_args_list)
 assert not any(c.args == (50,) for c in clock.sleep_ms.call_args_list)
 import channels
 rows = channels.defaults()
@@ -133,7 +134,7 @@ print("OK - Last Will, états distincts, reprise JSY, seuils et retrait retained
 # Première session sans index, nouvelle tentative après 30 s, reconnexion à chaud.
 from test_restore import boot, Memory, reader, partial, complete
 journal = boot(Memory())
-first, second = Mock(), Mock()
+first, second = wire(Mock()), wire(Mock())
 first.sock.read.return_value = b"\xd0\x00"
 second.sock.read.return_value = b"\xd0\x00"
 mqtt.MQTTClient.side_effect = [first, reader(partial), reader(complete), second]
@@ -157,6 +158,7 @@ except Done:
     pass
 client = first
 assert payloads("pulse/status") == [b"offline", b"online"]
+assert payloads("pulse/3/status") == [b"offline", b"online"]
 assert payloads("frequency") == [b"50"]
 for client in (first, second):
     assert payloads("pulse/3/count") == [b"1252"]
@@ -169,7 +171,7 @@ import os
 import restore
 os.remove(index_store.MARKER)
 journal = boot(Memory())
-client = Mock()
+client = wire(Mock())
 client.sock.read.return_value = b"\xd0\x00"
 mqtt.MQTTClient.side_effect = [client, reader(empty), reader(empty)]
 bus = Mock()
@@ -183,7 +185,43 @@ with patch("time.ticks_diff", lambda a,b: a-b, create=True):
     except Done:
         pass
 assert payloads("pulse/status") == [b"offline", b"online"]
+assert payloads("pulse/3/status") == [b"offline", b"online"]
 for i in range(1,5):
     assert payloads("pulse/%d/count" % i) == [b"0"]
 assert os.path.exists(index_store.MARKER)
 print("OK - quatre topics count créés une seule fois en retained")
+
+
+# Acquittement absent, tronqué ou de mauvais identifiant : pas de mise en cache.
+for ack in (b"", b"\x40", b"\x40\x02\x00\x02", OSError("timeout")):
+    client = Mock()
+    client.pid = 65535
+    client.sock.write.side_effect = len
+    client.sock.read.side_effect = [ack]
+    cache = {}
+    try:
+        app["publish_batch"](client, {"pulse/3/count": 99}, channels.defaults(), cache)
+        raise AssertionError("Acquittement accepté à tort")
+    except OSError:
+        assert not cache and client.pid == 1
+        assert client.sock.write.call_args.args[0].startswith(b"\x33")
+
+# Une voie en attente ne bloque pas ses voisines.
+clock.ticks_diff.return_value = 0
+from test_commission import probe, pong
+restore.time.ticks_ms.side_effect = None
+restore.time.ticks_ms.return_value = 0
+journal = boot(Memory())
+client = wire(Mock())
+mqtt.MQTTClient.side_effect = [client, reader(partial + probe + pong)]
+bus = Mock()
+bus.read_data.side_effect = [None, Done()]
+try:
+    run(wlan, bus, journal.counters, None, journal)
+except Done:
+    pass
+assert payloads("pulse/1/status") == [b"online"]
+assert payloads("pulse/3/status") == [b"offline"]
+assert not payloads("pulse/3/count") and payloads("pulse/1/count") == [b"21"]
+assert payloads("pulse/1/revision")[0].startswith(b"1:21:")
+print("OK - QoS 1, PUBACK invalides, révisions et disponibilités indépendantes")

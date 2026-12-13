@@ -92,15 +92,30 @@ class Journal:
             print("Aucun index local valide, attente MQTT")
             last = (0, 0, 0, 0, 0, False)
         self.seq, self.saved, self.mask = last[0], last[1:5], int(last[5])
+        # Une ancienne copie provisoire après corruption peut déjà être
+        # incluse dans MQTT. Ne jamais la rejouer sans preuve.
+        self.damaged = any(not valid and block not in (bytes(SLOT), b"\xff"*SLOT)
+                           for valid, block in ((a, image[:SLOT]), (b, image[SLOT:])))
+        if self.damaged:
+            self.saved = tuple(v if self.mask & (1 << i) else 0
+                               for i, v in enumerate(self.saved))
+        self.start = self.saved
+        self.checked = 0
+        self.operations = [None]*4
+        self.revisions = [(0, None)]*4
         self.empty_since = None
         damaged = not (a or b) and image not in (EMPTY, b"\xff"*len(EMPTY))
-        self.protected = bool(self.mask or damaged or getattr(backend, "truncated", False))
+        self.protected = bool(self.mask or self.damaged or damaged or getattr(backend, "truncated", False))
         self.marked = False
         self.busy = False
 
     @property
     def ready(self):
         return self.mask == FULL
+
+    @property
+    def needs_check(self):
+        return self.checked != FULL
 
     def protect(self):
         # Présence seule : même un fichier tronqué interdit le retour à zéro.
@@ -126,8 +141,8 @@ class Journal:
             # Sauvegarder la base locale avant toute publication.
             self.restore((0, 0, 0, 0))
 
-    def save(self, counts, mask=FULL):
-        if counts == self.saved and self.mask == mask:
+    def save(self, counts, mask=FULL, force=False):
+        if not force and counts == self.saved and self.mask == mask:
             return
         seq = (self.seq + 1) & 0xffffffff
         # P0 : deltas, P1 : quatre index absolus, PA..PN : masque partiel.
@@ -136,28 +151,63 @@ class Journal:
         self.backend.write_slot(seq & 1, raw + crc(raw))
         self.seq, self.saved, self.mask = seq, counts, mask
 
+    def revision(self, i, count):
+        # La même valeur est rejouée avec le même numéro après perte du PUBACK.
+        number, previous = self.revisions[i]
+        if previous != count:
+            if previous is not None and count < previous:
+                raise OSError("Recul de compteur interdit")
+            number += 1
+            self.revisions[i] = (number, count)
+        return number
+
     def restore(self, counts):
-        if self.ready:
+        """Comparer les bases au démarrage avant d'ajouter les fronts locaux."""
+        if not self.needs_check:
             return
-        if len(counts) != 4 or any(v is not None and (type(v) is not int or v < 0) for v in counts):
+        if len(counts) != 4 or any(v is not None and v is not False and (type(v) is not int or v < 0) for v in counts):
             raise ValueError("Index bruts attendus")
-        mask = self.mask
+        mask, checked = self.mask, self.checked
         offsets = [0]*4
         for i, value in enumerate(counts):
-            if value is not None and not mask & (1 << i):
-                mask |= 1 << i
-                offsets[i] = value
-        if mask == self.mask:
+            bit = 1 << i
+            if checked & bit or value is False:
+                continue
+            if value is None:
+                # Aucune donnée distante : ne pas publier une copie de secours suspecte.
+                if not mask & bit or self.damaged:
+                    continue
+                value = self.start[i]
+            offsets[i] = max(0, value - self.start[i]) if mask & bit else value
+            checked |= bit
+            mask |= bit
+        if checked == self.checked:
             return
+        operation = os.urandom(16)
+        old_mask, old_saved = self.mask, self.saved
         self.busy = True
         try:
             totals = tuple(c.count() + v for c, v in zip(self.counters, offsets))
             if any(v >= 1 << 64 for v in totals):
                 raise ValueError("Dépassement d'index")
-            self.save(totals, mask)
-            for c, value in zip(self.counters, offsets):
-                c.offset += value
+            # Les deux copies doivent contenir les bases absolues AVANT envoi.
+            # En cas d'échec de la 2e écriture, aucun offset n'est appliqué en RAM.
+            for _ in range(2):
+                self.save(totals, mask, force=True)
+            image = self.backend.read()
+            for block in (image[:SLOT], image[SLOT:]):
+                record = decode(block)
+                if not record or record[1:5] != totals or record[5] != mask:
+                    raise OSError("Journal non confirmé")
+            for i, c in enumerate(self.counters):
+                c.offset += offsets[i]
+                if (checked ^ self.checked) & (1 << i):
+                    self.operations[i] = operation
+            self.checked = checked
             self.protected = True
+        except Exception:
+            self.mask, self.saved = old_mask, old_saved
+            raise
         finally:
             self.busy = False
         self.checkpoint()
@@ -197,8 +247,15 @@ def startup_journal(kind, address):
     except OSError:
         print("FRAM inaccessible, utilisation de la RTC")
         return Journal(storage("rtc", address))
-    if not fram.mask and not any(fram.saved):
-        rtc = Journal(storage("rtc", address))
-        if rtc.mask or any(rtc.saved):
-            fram.save(rtc.saved, rtc.mask)
+    rtc = Journal(storage("rtc", address))
+    # Les index absolus sont monotones. Deux deltas ne doivent pas être sommés.
+    merged = []
+    for i in range(4):
+        bit = 1 << i
+        known = [j.saved[i] for j in (fram, rtc) if j.mask & bit]
+        merged.append(max(known) if known else max(fram.saved[i], rtc.saved[i]))
+    if rtc.mask or any(rtc.saved):
+        fram.save(tuple(merged), fram.mask | rtc.mask)
+        fram.start = fram.saved
+        fram.protected = fram.protected or rtc.protected
     return fram

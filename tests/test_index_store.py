@@ -56,7 +56,7 @@ with patch.dict(sys.modules, {"machine": machine}):
             counter.base += 1
             handler(counter.pin)
             handler(counter.pin)
-    assert rtc.writes == 11
+    assert rtc.writes == 12
     second = boot()
     assert tuple(c.count() for c in second.counters) == (1, 2, 3, 4)
     second.counters[0].base += 1
@@ -64,7 +64,7 @@ with patch.dict(sys.modules, {"machine": machine}):
     assert boot().saved == (2, 2, 3, 4)
     machine.I2C.assert_not_called()
     # Corruption de la dernière copie puis de la précédente.
-    rtc.image = bytes([rtc.image[0] ^ 1]) + rtc.image[1:]
+    rtc.image = rtc.image[:SLOT] + bytes([rtc.image[SLOT] ^ 1]) + rtc.image[SLOT+1:]
     assert boot().saved == (1, 2, 3, 4)
     rtc.image = b"x" * 80
     assert not boot().ready and rtc.image == b"x" * 80
@@ -76,3 +76,4 @@ with patch.dict(sys.modules, {"machine": machine}):
     fram.save((2**40, 4, 5, 6))
     assert Journal(storage("fram", 80)).saved == (2**40, 4, 5, 6)
 print("OK - RTC, reprise, sauvegarde par front, secours, CRC et FRAM simulée")
+

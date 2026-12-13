@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.2.4 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.2.5 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -33,15 +33,23 @@ Valider une voie à faible débit puis au débit maximal prévu. Comparer les va
 4. Vérifier `from esp32 import PCNT` (API MicroPython v1.27.0). Copier config.py, channels.py, dashboard.py, index.html, index_store.py, restore.py, pulses.py, modbus_lib.py, boot.py puis main.py à la racine de la carte. Redémarrer. La console USB reste accessible sur UART0.
 5. Pour un essai en parallèle du Pico, modifier **MQTT_CLIENT_NAME et MQTT_TOPIC_BASE** sur l’ESP32 et utiliser un JSY distinct. Pour le remplacement, arrêter le Pico avant de reprendre ses paramètres.
 
+## V1.2.5 · Reprise des index par voie
+
+Depuis la V1.2.4, remplacer **restore.py**, **index_store.py** et **main.py** ensemble avant de redémarrer. Conserver config.py, channels.json et pcnt-commissioned.flag. Autoriser la lecture de version, pulse/N/count et pulse/N/revision et la publication de tous les topics du projet pour N de 1 à 4.
+
+Chaque voie utilise le plus grand cumul absolu valide disponible au démarrage (FRAM configurée, RTC, count et révision MQTT), puis ajoute les impulsions nouvelles. Une révision absente est compatible avec la V1.2.4. Une valeur MQTT mal formée bloque la voie concernée. Les deux copies locales sont écrites et relues avant validation de la reprise. En cas de corruption, des impulsions provisoires ambiguës peuvent être perdues pour éviter un double comptage. Un index erroné trop élevé ne peut pas être corrigé en abaissant simplement count.
+
+Le message retained pulse/N/revision contient trois champs séparés par deux-points (numéro, count brut, identifiant hexadécimal de reprise). Le numéro est repris depuis MQTT et peut repartir à 1 si la révision disparaît. L’identifiant permet de tracer la reprise. La protection contre le rejeu repose sur les copies locales et le contrôle par voie. Les publications successives ne sont pas atomiques. Une reconnexion peut répéter un cumul. Un PUBACK confirme la réception MQTT sans garantir une sauvegarde sur disque.
+
 ## V1.2.4 · Première mise en service automatique
 
 Depuis la V1.2.3, remplacer **restore.py**, **index_store.py** puis **main.py**. Conserver config.py, channels.json et le système de fichiers de la carte. Depuis la V1.2.2, mettre également à jour pulses.py et index.html. Ne pas partager le préfixe MQTT avec un autre appareil.
 
 ### Carte neuve et broker sans index
 
-Aucune création manuelle de topics n’est nécessaire. Le client de lecture temporaire (identifiant MQTT_CLIENT_NAME suivi de `-restore`) doit pouvoir lire les quatre topics count et la version retained. Le client principal doit pouvoir publier sous MQTT_TOPIC_BASE.
+Aucune création manuelle de topics n’est nécessaire. Le client de lecture temporaire (identifiant MQTT_CLIENT_NAME suivi de `-restore`) doit pouvoir lire les quatre topics count, les quatre topics revision et la version retained. Le client principal doit pouvoir publier sous MQTT_TOPIC_BASE.
 
-- Au démarrage, priorité à la FRAM configurée puis à la RTC. Un index local absolu égal à zéro reste valide.
+- Au démarrage, comparaison des bases locales et MQTT avant publication. Un index local absolu égal à zéro reste valide.
 - Sans index local ni marqueur, la carte attend deux contrôles MQTT positifs espacés d’au moins 30 secondes dans la même session principale. Chaque contrôle exige les abonnements acceptés, la relecture de la version retained et une réponse au ping. Une erreur ou une reconnexion relance ce délai.
 - Si aucun ancien index n’est détecté, le départ est fixé à zéro pour les quatre voies. Les impulsions enregistrées pendant l’attente sont ajoutées avant la première publication retained. Cette initialisation ne recopie pas les cadrans mécaniques. Pour commencer avec des index existants, les renseigner sur le broker avant le premier démarrage.
 - La carte crée une seule fois `pcnt-commissioned.flag` en Flash dès qu’une base est établie ou qu’un ancien compteur est détecté. Sa présence bloque toute nouvelle initialisation automatique à zéro, même après changement de préfixe. Ne pas le supprimer lors des mises à jour.
@@ -52,7 +60,7 @@ Aucune création manuelle de topics n’est nécessaire. Le client de lecture te
 
 Les valeurs count doivent être retained et contenir un entier décimal non signé sur 64 bits. Chaque voie valide est restaurée une seule fois, même si les autres manquent. Le journal distingue les impulsions provisoires (P0), les quatre index absolus (P1) et les lots partiels (PA à PN). Les instantanés conservent les impulsions reçues pendant l’attente.
 
-Si une valeur manque ou est invalide, les voies résolues publient normalement. Les voies en attente restent silencieuses et affichent « Attente MQTT ». Le statut commun `JSY-MK-194G/pulse/status` reste `offline` tant que les quatre bases ne sont pas établies. Home Assistant peut donc présenter tout le groupe comme indisponible. Le JSY reste exploitable. Nouvelle tentative toutes les 30 secondes environ ou à la reconnexion. La lecture peut brièvement retarder la boucle réseau.
+Si une voie reste sans base fiable ou reçoit une valeur invalide, les voies résolues publient normalement. Les voies en attente restent silencieuses et affichent « Attente MQTT ». Le statut commun `JSY-MK-194G/pulse/status` reste `offline` tant que les quatre bases ne sont pas établies. Home Assistant peut donc présenter tout le groupe comme indisponible. Le JSY reste exploitable. Nouvelle tentative toutes les 30 secondes environ ou à la reconnexion. La lecture peut brièvement retarder la boucle réseau.
 
 Les impulsions pendant la coupure et celles non publiées avant perte de la RAM RTC ne peuvent pas être reconstituées par MQTT. Les dernières valeurs reçues dépendent de la persistance du broker.
 
@@ -71,19 +79,19 @@ Exemple pour la voie 3 : 1 250 impulsions sauvegardées et 2 nouvelles donnent c
 
 Depuis la V1.2.1, transférer main.py et dashboard.py. Dans la copie locale de config.py, conserver les identifiants, les réglages Web et les compteurs. Mettre READ_INTERVAL à 350 et reprendre MQTT_MIN_STEPS du modèle. Redémarrer sans couper le 5 V pour préserver la mémoire RTC.
 
-Les valeurs sont publiées en QoS 0 avec retain=True. Le broker garde la dernière valeur par topic, sans garantie de livraison ni historique des variations intermédiaires. Le ping toutes les 30 s ne republie aucune mesure.
+Les topics revision, count et total sont publiés en QoS 1 avec contrôle du PUBACK. Les autres publications restent en QoS 0. Tous utilisent retain=True. Le broker garde la dernière valeur par topic, sans historique des variations intermédiaires. Le ping toutes les 30 s ne republie aucune mesure.
 
 | Événement | Messages |
 |---|---|
 | Démarrage ou reconnexion MQTT | Version, empreinte, état des liaisons et toutes les mesures disponibles |
 | Variation | Uniquement les valeurs qui ont changé depuis leur dernière publication |
-| Impulsions entre deux lectures | Derniers count et total cumulés, sans renvoi de unit si inchangée |
+| Impulsions entre deux lectures | Derniers revision, count et total cumulés, sans renvoi de unit si inchangée |
 | Changement de réglage Web | Actualisation de la voie concernée. Désactivation : effacement des six valeurs retenues par messages vides |
 | JSY absent au démarrage ou trois lectures manquées à la suite | modbus/status passe à offline. Les PCNT restent actifs |
 | Retour du JSY | Toutes les mesures électriques actives puis modbus/status à online |
 | Perte de la session ESP32 | Le broker publie le Last Will offline sur status dès détection de la déconnexion |
 
-Pour les mesures électriques, configurer dans Home Assistant les deux disponibilités **JSY-MK-194G/status** et **JSY-MK-194G/modbus/status** en mode `all`. Pour les compteurs, utiliser **JSY-MK-194G/status** et **JSY-MK-194G/pulse/status** en mode `all`. Adapter le préfixe à MQTT_TOPIC_BASE. Les valeurs sont `online` et `offline`. Le broker peut encore présenter un état Modbus ancien si l’ESP32 est déconnecté. Aucune configuration Home Assistant n’est créée automatiquement.
+Pour les mesures électriques, configurer dans Home Assistant les deux disponibilités **JSY-MK-194G/status** et **JSY-MK-194G/modbus/status** en mode `all`. Pour les compteurs, utiliser **JSY-MK-194G/status** et **JSY-MK-194G/pulse/N/status** (N de 1 à 4) en mode `all`. Adapter le préfixe à MQTT_TOPIC_BASE. Les valeurs sont `online` et `offline`. Le broker peut encore présenter un état Modbus ancien si l’ESP32 est déconnecté. Aucune configuration Home Assistant n’est créée automatiquement.
 
 MQTT_MIN_STEPS exprime les seuils en multiples de la résolution du pilote (0,1 V, 0,01 A, 1 W, 0,01 Hz, 0,01 de facteur de puissance, 0,001 kWh). Exemple : voltage à 3 exige un écart de 0,3 V depuis la dernière valeur publiée. Par défaut, toute variation visible est transmise. Les passages par zéro et les changements de signe de puissance restent prioritaires.
 
@@ -104,7 +112,7 @@ La navigation pointe vers les mesures, les compteurs, le diagnostic de connexion
 
 | Topic par défaut | Contenu |
 |---|---|
-| JSY-MK-194G/version | 1.2.4, défini par PROJECT_VERSION dans main.py et affiché sur la page |
+| JSY-MK-194G/version | 1.2.5, défini par PROJECT_VERSION dans main.py et affiché sur la page |
 | JSY-MK-194G/main_git_blob | 12 premiers caractères du SHA-1 Git de main.py calculé au démarrage ou indisponible |
 
 Comparer le second message au début de la sortie de `git hash-object source/main.py`. Il identifie uniquement le fichier principal, y compris les fins de ligne. Il ne couvre ni les autres fichiers ni les réglages. Incrémenter PROJECT_VERSION pour chaque nouvelle livraison. Le broker peut conserver ces valeurs quand la carte est hors ligne. Vérifier la connexion séparément.
@@ -135,7 +143,7 @@ Dans PULSE_INPUTS, chaque ligne définit GPIO, front (falling ou rising), filtre
 
 Entrée avec rappel interne au 3,3 V. Contact sec isolé entre GPIO et GND, fermeture comptée par défaut. Pour une sortie active, vérifier la compatibilité logique 3,3 V et la référence commune. Ne jamais injecter 5 V ou 24 V. Le filtre maximal (~12,8 µs) ne supprime pas les rebonds mécaniques de plusieurs millisecondes. Prévoir un conditionnement externe si nécessaire.
 
-Sous `JSY-MK-194G/pulse/1/` à `pulse/4/`, trois topics par voie : `count` (impulsions), `total` (count × poids), `unit` (unité). Publication après validation des index au premier relevé connecté, après reconnexion puis sur variation, même sans JSY.
+Sous `JSY-MK-194G/pulse/1/` à `pulse/4/`, cinq topics par voie dont `revision`, `status`, `count` (impulsions), `total` (count × poids), `unit` (unité). Publication après validation des index au premier relevé connecté, après reconnexion puis sur variation, même sans JSY.
 
 Le comptage démarre avant le Wi-Fi. IRQ de prolongement tous les 32 767 fronts. Pour des signaux rapides, vérifier que deux débordements ne surviennent pas avant le traitement de l’IRQ. Aucun débit maximal validé sur carte.
 
@@ -145,7 +153,7 @@ Par défaut, `INDEX_STORAGE = "rtc"` réserve la mémoire utilisateur de `machin
 
 Les index bruts restent associés aux positions 1 à 4. Conserver leur ordre. Le poids est réappliqué à tout l’index. Pour 1 L par impulsion, utiliser `"1", "L"` sur la voie concernée. Pour 0,25 L par impulsion, utiliser `"0.25", "L"` : les fractions de litre sont aussi sauvegardées.
 
-Au démarrage, avant le Wi-Fi, lecture du dernier enregistrement valide (deux copies alternées de 40 octets, numéro de séquence et CRC16). Si le plus récent est corrompu, reprise du précédent. En l’absence de copie valide, appliquer la procédure V1.2.4 ci-dessus. Réserver toute la zone utilisateur RTC à ce projet.
+Au démarrage, avant le Wi-Fi, lecture du dernier enregistrement valide (deux copies alternées de 40 octets, numéro de séquence et CRC16). Si le plus récent est corrompu, comparaison du précédent avec MQTT avant publication. En l’absence de copie valide, appliquer la procédure V1.2.5 ci-dessus. Réserver toute la zone utilisateur RTC à ce projet.
 
 La [mémoire RTC](https://docs.micropython.org/en/v1.27.0/library/machine.RTC.html#machine.RTC.memory) conserve les données après redémarrage logiciel. Ne pas compter sur elle après perte d’alimentation, sous-tension ou reset matériel. Pour tester, noter les quatre index, attendre la sauvegarde puis lancer `import machine; machine.soft_reset()` depuis la console série normale. Vérifier les valeurs restaurées puis envoyer une impulsion supplémentaire.
 
@@ -205,7 +213,7 @@ Adaptation de [la passerelle Aldes](https://github.com/Neuvidor/Open-connect-box
 
 ### Essais
 
-Depuis la racine, lancer `python3 tests/test_modbus.py`, `python3 tests/test_port.py`, `python3 tests/test_network.py`, `python3 tests/test_pulses.py`, `python3 tests/test_index_store.py`, `python3 tests/test_restore.py` et `python3 tests/test_commission.py`. Ces simulations utilisent des doublures du matériel et du réseau. Sur carte, couper puis rétablir séparément le point d’accès et le broker de test. Vérifier la reprise des 25 topics de mesure et des deux topics de version, des trois disponibilités et la stabilité au repos pendant plusieurs cycles de ping.
+Depuis la racine, lancer `python3 tests/test_regression.py`, `python3 tests/test_modbus.py`, `python3 tests/test_port.py`, `python3 tests/test_network.py`, `python3 tests/test_pulses.py`, `python3 tests/test_index_store.py`, `python3 tests/test_restore.py` et `python3 tests/test_commission.py`. Ces simulations utilisent des doublures du matériel et du réseau. Sur carte, couper puis rétablir séparément le point d’accès et le broker de test. Vérifier la reprise des 25 topics de mesure et des deux topics de version, des trois disponibilités et la stabilité au repos pendant plusieurs cycles de ping.
 
 ## Comportement de la LED
 
@@ -223,3 +231,4 @@ Projet open-source sous licence MIT.
 ## 👤 Auteur
 
 Neuvidor
+

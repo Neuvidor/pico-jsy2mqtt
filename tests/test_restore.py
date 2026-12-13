@@ -40,7 +40,7 @@ def boot(memory):
         j.attach(inputs)
     return j
 
-ACK = b"\x90\x06\0\1\0\0\0\0"
+ACK = b"\x90\x0a\0\1" + bytes(8)
 def frame(i, value, op=0x31):
     topic = ("JSY-MK-194G/pulse/%d/count" % i).encode()
     body = struct.pack(">H", len(topic)) + topic + str(value).encode()
@@ -53,7 +53,29 @@ def reader(packet):
     return client
 
 partial = ACK + frame(4, 0) + frame(1, 21) + frame(2, 45)
-complete = partial + frame(3, 1250)
+def revision(i, count):
+    topic = ("JSY-MK-194G/pulse/%d/revision" % i).encode()
+    body = struct.pack(">H",len(topic)) + topic + b"7:" + str(count).encode() + b":" + b"a"*32
+    return bytes([0x31, len(body)]) + body
+
+complete = partial + frame(3, 1250) + b"".join(revision(i+1,n) for i,n in enumerate([21,45,1250,0]))
+
+
+def wire(client):
+    # Reconstituer les publications QoS 1 reçues côté broker de test.
+    client.pid = 0
+    def write(packet):
+        assert packet[0] == 0x33
+        size = int.from_bytes(packet[2:4], "big")
+        assert packet[1] == len(packet)-2
+        topic = packet[4:4+size]
+        pid = packet[4+size:6+size]
+        assert int.from_bytes(pid,"big") == client.pid
+        client.publish(topic, packet[6+size:], retain=True, qos=1)
+        return len(packet)
+    client.sock.write.side_effect = write
+    client.sock.read.side_effect = lambda n: b"\xd0\0" if n==2 else b"\x40\x02"+struct.pack(">H",client.pid)
+    return client
 
 def test_recovery():
     memory = Memory()
@@ -68,11 +90,11 @@ def test_recovery():
                 partial + frame(3, "1.5"), partial + frame(3, 1 << 64),
                 complete.replace(ACK, ACK[:-1]+b"\x80"), partial + frame(4, 3)]:
         client = reader(bad)
-        restore.recover(client, "JSY-MK-194G", j, "1.2.4")
+        restore.recover(client, "JSY-MK-194G", j, "1.2.5")
         client.sock.close.assert_called_once()
         assert not j.ready and j.counters[2].count() == 2
     client = reader(complete)
-    restore.recover(client, "JSY-MK-194G", j, "1.2.4")
+    restore.recover(client, "JSY-MK-194G", j, "1.2.5")
     request = client.sock.write.call_args_list[0].args[0]
     assert request.startswith(b"\x82") and request.count(b"/count") == 4 and b"total" not in request
     assert j.ready and j.saved == (21, 45, 1252, 0), j.saved
@@ -88,8 +110,9 @@ def test_recovery():
         assert startup_journal("fram", 80).saved == j.saved
     with patch("index_store.storage", return_value=memory) as store:
         assert startup_journal("fram", 80).saved == j.saved
-        store.assert_called_once()
+        assert store.call_count == 2
     print("OK - index bruts, trames MQTT retenues, voies manquantes protégées, deltas, FRAM et RTC")
 
 if __name__ == "__main__":
     test_recovery()
+
