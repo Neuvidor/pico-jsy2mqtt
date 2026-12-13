@@ -1,6 +1,7 @@
 import socket
 import json
 import channels
+import meters
 
 
 class Dashboard:
@@ -8,6 +9,7 @@ class Dashboard:
         self.journal = None
         self.version = version
         self.rows = channels.load()
+        self.meter_rows = meters.load()
         self.key = key
         self.storage = storage
         self.server = socket.socket()
@@ -60,11 +62,17 @@ class Dashboard:
         if method == b"GET" and path == b"/state":
             result = dict(rows=self.rows, data=channels.apply(raw, self.rows),
                           mqtt=mqtt, storage=self.storage, version=self.version)
+            meter_rows = getattr(self, "meter_rows", None)
+            if meter_rows is not None:
+                result["meters"] = meter_rows
+                result["data"] = meters.apply(result["data"], meter_rows)
+                result["meter_counts"] = [str(raw["pulse/%d/count" % (i+1)])
+                    if "pulse/%d/count" % (i+1) in raw else None for i in range(4)]
             if self.journal:
                 result["journal"] = self.journal.diagnostics()
             self.reply(client, "200 OK", json.dumps(result).encode())
             return
-        if method != b"POST" or path != b"/channels":
+        if method != b"POST" or path not in (b"/channels", b"/meters"):
             return self.reply(client, "404 Not Found", b"{}")
         headers = {}
         for line in lines[1:]:
@@ -81,7 +89,23 @@ class Dashboard:
             body += client.recv(size-len(body))
         if len(body) != size:
             raise ValueError()
-        rows = channels.validate(json.loads(body.decode()))
+        request = json.loads(body.decode())
+        if path == b"/meters":
+            rows = meters.edit(self.meter_rows, request)
+            if rows is None:
+                return self.reply(client, "409 Conflict", b"{}")
+            i = request["index"]
+            old = self.meter_rows[i]
+            if rows != self.meter_rows:
+                meters.save(rows)
+                self.meter_rows = rows
+                if old["weight"] != rows[i]["weight"] or old["unit"] != rows[i]["unit"]:
+                    prefix = "pulse/%d/" % (i+1)
+                    # Le cumul brut et sa révision restent valides.
+                    cache.pop(prefix + "total", None)
+                    cache.pop(prefix + "unit", None)
+            return self.reply(client, "200 OK", b"{}")
+        rows = channels.validate(request)
         if rows != self.rows:
             channels.save(rows)
             for i, row in enumerate(rows):
