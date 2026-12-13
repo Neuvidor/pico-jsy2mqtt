@@ -72,13 +72,13 @@ def read(path):
         return validate(json.load(stream))
 
 
-def load():
+def load(fallback=True):
     for path in (PATH, PATH + ".bak"):
         try:
             return read(path)
         except (OSError, ValueError, TypeError):
             pass
-    return defaults()
+    return defaults() if fallback else None
 
 
 def save(rows):
