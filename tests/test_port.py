@@ -26,14 +26,33 @@ class StopTest(Exception):
 def frame(power):
     values = [2300000, 10000, power, 10000, 950, 0, 1 << 24, 5000,
               2300000, 20000, 4600000, 20000, 1000, 0]
-    return b"\x02\x03\x38" + struct.pack(">14I", *values) + b"\x00\x00"
+    raw = b"\x02\x03\x38" + struct.pack(">14I", *values)
+    from modbus_lib import ModbusJSY
+    return raw + ModbusJSY(uart).crc16(raw)
 
-# Simulation de la détection à 9600 bauds, adresse 2, puis de trois cycles.
-uart.any.side_effect = [False] * 21 + [True] * 4 + [StopTest()]
-uart.read.side_effect = [b"\x02\x03", frame(2300000), frame(2300000), frame(2200000)]
+replies = iter([None, 2300000, 2300000, 2200000])
+pending = bytearray()
+
+def write(request):
+    power = next(replies, "stop")
+    if power == "stop":
+        raise StopTest()
+    if power:
+        pending.extend(frame(power))
+    return len(request)
+
+def read(count):
+    result = pending[:count]
+    del pending[:count]
+    return result
+
+uart.write.side_effect = write
+uart.any.side_effect = lambda: len(pending)
+uart.read.side_effect = read
+ticks = iter(range(0, 100000, 10))
 with patch.dict(sys.modules, modules), patch("time.sleep"), patch("time.sleep_ms", create=True), \
-        patch("time.ticks_ms", return_value=0, create=True), \
-        patch("time.ticks_diff", return_value=0, create=True):
+        patch("time.ticks_ms", side_effect=lambda: next(ticks), create=True), \
+        patch("time.ticks_diff", side_effect=lambda a,b: a-b, create=True):
     runpy.run_path("source/boot.py")
     try:
         runpy.run_path("source/main.py", run_name="__main__")

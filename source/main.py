@@ -150,7 +150,6 @@ def main():
     uart = UART(UART_ID, baudrate=9600, bits=8, parity=None, stop=1,
                 tx=Pin(TX_PIN), rx=Pin(RX_PIN), timeout=100, timeout_char=15)
     modbus = ModbusJSY(uart, DEBUG)
-    modbus.scan()
     supervise(wlan, modbus)
 
 

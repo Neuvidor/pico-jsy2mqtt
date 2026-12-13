@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.1 · supervision réseau
+# pico-jsy2mqtt · ESP32 MicroPython V1.1 · supervision réseau et Modbus
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -23,11 +23,18 @@ Utiliser uniquement des signaux 3,3 V côté ESP32. Vérifier l’alimentation e
 ## Vérification
 
 - D2 est supposée active à l’état haut sur GPIO2. Vérifier LED_PIN sur l’exemplaire HW-394.
-- Au démarrage, vérifier le Wi-Fi, la détection Modbus (adresses 1 à 10, neuf débits), puis MQTT. Activer DEBUG pour lire l’adresse et le débit.
+- Au démarrage, vérifier le Wi-Fi, MQTT puis la détection Modbus (adresses 1 à 10, neuf débits). Activer DEBUG pour lire l’adresse et le débit.
 - S’abonner à `JSY-MK-194G/#` avant le démarrage. Attendre 13 valeurs initiales puis uniquement les variations.
 - Pour chaque préfixe `ch1_` et `ch2_`, vérifier voltage, current, power (signée), energy_pos, energy_neg et power_factor. La fréquence utilise le topic commun frequency.
 - Comparer les deux puissances et les index avec les relevés du Pico. READ_INTERVAL est une pause en millisecondes après chaque cycle.
-- Si le scan JSY échoue, vérifier la liaison puis redémarrer. Le pilote Modbus reste celui de la V1.0.
+## Modbus RTU · JSY-MK-194G
+
+Une seule carte JSY sur la liaison. Détection par lecture seule des 14 registres à partir de 0x0048 ([manuel §4.4.1](https://mathieu.carbou.me/MycilaJSY/JSY-MK-194G.pdf)). La première réponse valide fournit les mesures. Pas de contrôle du modèle si un autre appareil utilise le même format.
+
+- Un essai par cycle MQTT actif, en commençant à 9600 bauds. Le délai de réponse inclut 100 ms de marge et la transmission de 69 octets en 8N1.
+- Purge avant émission, assemblage des fragments, contrôle de l’adresse, de la fonction 03, de la longueur et du CRC16. Une erreur ne produit aucune mesure. Les anciennes valeurs peuvent rester affichées dans Home Assistant.
+- Après trois lectures consécutives sans trame valide, reprise automatique de la recherche. Une erreur UART déclenche directement la redétection. DEBUG affiche les diagnostics.
+- Sur banc, simuler une interruption de la liaison série en conditions sûres et vérifier la reprise sans redémarrage. Comparer les relevés des deux voies à ceux du Pico.
 
 ## Supervision Wi-Fi et MQTT
 
@@ -40,7 +47,7 @@ Adaptation de [la passerelle Aldes](https://github.com/Neuvidor/Open-connect-box
 
 ### Essais
 
-Depuis la racine, lancer `python3 tests/test_port.py` puis `python3 tests/test_network.py`. Ces simulations utilisent des doublures du matériel et du réseau. Sur carte, couper puis rétablir séparément le point d’accès et le broker de test. Vérifier la reprise des 13 topics et la stabilité au repos pendant plusieurs cycles de ping.
+Depuis la racine, lancer `python3 tests/test_modbus.py`, `python3 tests/test_port.py` puis `python3 tests/test_network.py`. Ces simulations utilisent des doublures du matériel et du réseau. Sur carte, couper puis rétablir séparément le point d’accès et le broker de test. Vérifier la reprise des 13 topics et la stabilité au repos pendant plusieurs cycles de ping.
 
 ## Comportement de la LED
 
