@@ -45,7 +45,7 @@ wlan = scenario([sample, sample, Done()], [first, second],
                 [True, False, False, True, True, True])
 wlan.connect.assert_called_once()
 for connection in (first, second):
-    connection.publish.assert_any_call(b"JSY-MK-194G/version", b"1.2.6", retain=True)
+    connection.publish.assert_any_call(b"JSY-MK-194G/version", b"1.3.0", retain=True)
     connection.publish.assert_any_call(b"JSY-MK-194G/main_git_blob", app["MAIN_BLOB"].encode(), retain=True)
 first.sock.close.assert_called_once()
 assert first.publish.call_count == second.publish.call_count == 17
