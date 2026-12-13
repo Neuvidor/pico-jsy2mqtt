@@ -93,7 +93,7 @@ import hashlib
 with open("source/main.py", "rb") as source:
     main_bytes = source.read()
 expected = hashlib.sha1(b"blob %d\0" % len(main_bytes) + main_bytes).hexdigest()[:12]
-assert messages[:2] == [(b"JSY-MK-194G/version", b"1.2.6"),
+assert messages[:2] == [(b"JSY-MK-194G/version", b"1.3.0"),
                         (b"JSY-MK-194G/main_git_blob", expected.encode())]
 assert all(call.kwargs.get("retain") for call in client.publish.call_args_list)
 messages = [item for item in messages[2:] if not item[0].endswith(b"/status")]
