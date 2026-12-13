@@ -6,7 +6,7 @@ from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
-PROJECT_VERSION = "1.2.6"
+PROJECT_VERSION = "1.3.0"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 
@@ -201,7 +201,9 @@ def snapshot_counters(data, counters, journal):
 
 def supervise(wlan, modbus, counters=(), web=None, journal=None):
     import channels
+    import meters
     rows = None if web else channels.load()
+    meter_rows = meters.load() if counters and not web else None
     client = None
     failures = 0
     last_values = {}
@@ -248,6 +250,9 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                 web.poll(data, True, last_values)
             active = web.rows if web else rows
             data = channels.apply(data, active)
+            active_meters = getattr(web, "meter_rows", None) if web else meter_rows
+            if active_meters is not None:
+                data = meters.apply(data, active_meters)
             try:
                 if time.ticks_diff(time.ticks_ms(), last_ping) >= MQTT_PING_S * 1000:
                     check_ping(client)
