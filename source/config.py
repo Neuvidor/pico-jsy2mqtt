@@ -29,3 +29,12 @@ MQTT_ATTEMPTS = 5
 MQTT_RETRY_S = 10
 MQTT_TIMEOUT_S = 5
 MQTT_PING_S = 30
+
+# PCNT 0 à 3 : (GPIO, front, filtre 80 MHz, poids décimal, unité)
+# Le numéro de voie MQTT suit la position dans ce tableau.
+PULSE_INPUTS = (
+    (25, "falling", 1023, "1", "imp"),
+    (26, "falling", 1023, "1", "imp"),
+    (27, "falling", 1023, "1", "imp"),
+    (32, "falling", 1023, "1", "imp"),
+)

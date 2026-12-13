@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.1 · supervision réseau et Modbus
+# pico-jsy2mqtt · ESP32 MicroPython JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -7,8 +7,31 @@ Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main]
 1. Installer le firmware [MicroPython ESP32_GENERIC](https://micropython.org/download/ESP32_GENERIC/) via USB-C. Sauvegarder au préalable les fichiers présents sur la carte.
 2. Dans Thonny, sélectionner MicroPython ESP32 et installer une version de **umqtt.simple** acceptant `connect(timeout=5)` sur la carte via le gestionnaire de paquets. Vérifier en console avec `from umqtt.simple import MQTTClient`.
 3. Dans une copie locale de `source/config.py`, renseigner le Wi-Fi 2,4 GHz et le serveur MQTT. Laisser MQTT_USER vide si le serveur accepte les connexions anonymes. Ne jamais publier les identifiants.
-4. Copier config.py, modbus_lib.py, boot.py puis main.py à la racine de la carte. Redémarrer. La console USB reste accessible sur UART0.
+4. Vérifier `from esp32 import PCNT` (API MicroPython v1.27.0). Copier config.py, pulses.py, modbus_lib.py, boot.py puis main.py à la racine de la carte. Redémarrer. La console USB reste accessible sur UART0.
 5. Pour un essai en parallèle du Pico, modifier **MQTT_CLIENT_NAME et MQTT_TOPIC_BASE** sur l’ESP32 et utiliser un JSY distinct. Pour le remplacement, arrêter le Pico avant de reprendre ses paramètres.
+
+## Quatre compteurs génériques
+
+Sur ESP32-WROOM-32D, 4 unités PCNT sur 8 sont utilisées. Les deux canaux d’une unité partagent son index. Les unités 4 à 7 restent libres. [Espressif](https://docs.espressif.com/projects/esp-idf/en/v4.4/esp32/api-reference/peripherals/pcnt.html) · [MicroPython](https://docs.micropython.org/en/v1.27.0/library/esp32.html#esp32.PCNT)
+
+| Voie MQTT | PCNT | GPIO |
+|---|---|---|
+| 1 | 0 | 25 |
+| 2 | 1 | 26 |
+| 3 | 2 | 27 |
+| 4 | 3 | 32 |
+
+Dans PULSE_INPUTS, chaque ligne définit GPIO, front (falling ou rising), filtre (1 à 1023 cycles de 80 MHz), poids par impulsion en chaîne décimale et unité. Par défaut, une impulsion vaut 1 imp. Exemple pour un capteur spécifié à 0,25 L par impulsion : `(25, "falling", 1023, "0.25", "L")`. Confirmer le poids réel sur chaque compteur.
+
+Entrée avec rappel interne au 3,3 V. Contact sec isolé entre GPIO et GND, fermeture comptée par défaut. Pour une sortie active, vérifier la compatibilité logique 3,3 V et la référence commune. Ne jamais injecter 5 V ou 24 V. Le filtre maximal (~12,8 µs) ne supprime pas les rebonds mécaniques de plusieurs millisecondes. Prévoir un conditionnement externe si nécessaire.
+
+Sous `JSY-MK-194G/pulse/1/` à `pulse/4/`, trois topics par voie : `count` (impulsions), `total` (count × poids), `unit` (unité). Publication au premier relevé connecté, après reconnexion puis sur variation, même sans JSY.
+
+Le comptage démarre avant le Wi-Fi. Les index sont volatils et repartent à zéro au redémarrage. IRQ de prolongement tous les 32 767 fronts. Pour des signaux rapides, vérifier que deux débordements ne surviennent pas avant le traitement de l’IRQ. Aucun débit maximal validé sur carte.
+
+### Recette sur carte
+
+Sur chaque voie, injecter 100 impulsions propres en logique 3,3 V, vérifier +100 uniquement sur la voie testée. Refaire hors connexion puis rétablir MQTT et comparer les index. Contrôler aussi le passage de 32 767 à 32 768 avec un générateur. Vérifier les contacts réels séparément.
 
 ## Liaison JSY-MK-194G
 
@@ -24,7 +47,7 @@ Utiliser uniquement des signaux 3,3 V côté ESP32. Vérifier l’alimentation e
 
 - D2 est supposée active à l’état haut sur GPIO2. Vérifier LED_PIN sur l’exemplaire HW-394.
 - Au démarrage, vérifier le Wi-Fi, MQTT puis la détection Modbus (adresses 1 à 10, neuf débits). Activer DEBUG pour lire l’adresse et le débit.
-- S’abonner à `JSY-MK-194G/#` avant le démarrage. Attendre 13 valeurs initiales puis uniquement les variations.
+- S’abonner à `JSY-MK-194G/#` avant le démarrage. Attendre 13 mesures JSY et 12 valeurs PCNT initiales puis uniquement les variations.
 - Pour chaque préfixe `ch1_` et `ch2_`, vérifier voltage, current, power (signée), energy_pos, energy_neg et power_factor. La fréquence utilise le topic commun frequency.
 - Comparer les deux puissances et les index avec les relevés du Pico. READ_INTERVAL est une pause en millisecondes après chaque cycle.
 ## Modbus RTU · JSY-MK-194G
@@ -40,14 +63,14 @@ Une seule carte JSY sur la liaison. Détection par lecture seule des 14 registre
 
 Adaptation de [la passerelle Aldes](https://github.com/Neuvidor/Open-connect-box/blob/6205012a3b093ccdb9417776ef3fbc7bea4e4a3e/Software/Raspberry%20Pico%20W/uAldes/main.py). Réglages dans config.py.
 
-- Au démarrage et après une perte Wi-Fi, laisser 10 s à la station pour se connecter, puis redémarrer si elle reste hors ligne.
-- En cas d’erreur réseau, fermer la socket et ouvrir une nouvelle session. Après cinq échecs MQTT consécutifs, redémarrer. Pause de 10 s entre les échecs, en plus de la séquence LED et du temps de connexion.
+- Au démarrage et après une perte Wi-Fi, laisser 10 s à la station pour se connecter, puis renouveler les tentatives en conservant les compteurs actifs.
+- En cas d’erreur réseau, fermer la socket et ouvrir une nouvelle session. Après cinq échecs MQTT consécutifs, reprendre un cycle de tentatives sans redémarrage. Pause de 10 s entre les échecs, en plus de la séquence LED et du temps de connexion.
 - Délai de socket de 5 s, hors résolution DNS. Keepalive de 60 s et vérification de PINGRESP toutes les 30 s. La lecture directe de PINGRESP suppose un client uniquement éditeur en QoS 0 sans abonnement.
-- Après reconnexion, publier le premier relevé complet puis les changements. Pendant les tentatives, les acquisitions sont suspendues. Aucun historique local ni rattrapage des mesures intermédiaires. Une panne durable peut entraîner des redémarrages répétés.
+- Après reconnexion, publier le premier relevé complet puis les changements. Pendant les tentatives, le JSY est suspendu mais les PCNT continuent de compter. Seuls les cumuls sont récupérés, sans historique intermédiaire.
 
 ### Essais
 
-Depuis la racine, lancer `python3 tests/test_modbus.py`, `python3 tests/test_port.py` puis `python3 tests/test_network.py`. Ces simulations utilisent des doublures du matériel et du réseau. Sur carte, couper puis rétablir séparément le point d’accès et le broker de test. Vérifier la reprise des 13 topics et la stabilité au repos pendant plusieurs cycles de ping.
+Depuis la racine, lancer `python3 tests/test_modbus.py`, `python3 tests/test_port.py`, `python3 tests/test_network.py` et `python3 tests/test_pulses.py`. Ces simulations utilisent des doublures du matériel et du réseau. Sur carte, couper puis rétablir séparément le point d’accès et le broker de test. Vérifier la reprise des 25 topics et la stabilité au repos pendant plusieurs cycles de ping.
 
 ## Comportement de la LED
 

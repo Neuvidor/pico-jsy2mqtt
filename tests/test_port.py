@@ -14,10 +14,15 @@ pin.OUT = 1
 machine = Mock(Pin=pin)
 machine.UART.return_value = uart
 wifi = Mock()
-wifi.WLAN.return_value.isconnected.side_effect = iter([False] + [True] * 30)
+wifi.WLAN.return_value.isconnected.side_effect = iter([False, False] + [True] * 30)
 mqtt = Mock()
 client = mqtt.MQTTClient.return_value
-modules = {"machine": machine, "network": wifi, "umqtt.simple": mqtt,
+pcnt = Mock()
+hardware = [Mock() for i in range(4)]
+for counter in hardware:
+    counter.value.return_value = 0
+pcnt.side_effect = hardware
+modules = {"esp32": Mock(PCNT=pcnt), "machine": machine, "network": wifi, "umqtt.simple": mqtt,
            "ustruct": struct}
 
 class StopTest(Exception):
@@ -66,6 +71,9 @@ assert uart.write.call_args.args[0][:6] == b"\x02\x03\x00\x48\x00\x0e"
 wifi.WLAN.return_value.connect.assert_called_once()
 client.connect.assert_called_once()
 messages = [call.args for call in client.publish.call_args_list]
+assert len(dict(messages)) == 25
+assert dict(messages)[b"JSY-MK-194G/pulse/4/count"] == b"0"
+messages = [item for item in messages if b"/pulse/" not in item[0]]
 assert len(messages) == 14 and len(dict(messages[:13])) == 13
 assert dict(messages[:13])[b"JSY-MK-194G/ch1_power"] == b"-230"
 assert dict(messages)[b"JSY-MK-194G/ch2_power"] == b"460"

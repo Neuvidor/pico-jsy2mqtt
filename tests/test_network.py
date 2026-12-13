@@ -22,7 +22,7 @@ class Done(Exception):
 
 sample = {"v%d" % i: i for i in range(13)}
 
-def scenario(events, clients, links=None):
+def scenario(events, clients, links=None, counters=()):
     wlan = Mock()
     wlan.isconnected.return_value = True
     wlan.isconnected.side_effect = links
@@ -31,7 +31,7 @@ def scenario(events, clients, links=None):
     mqtt.MQTTClient.side_effect = clients
     machine.reset.reset_mock()
     try:
-        run(wlan, bus)
+        run(wlan, bus, counters)
     except Done:
         pass
     return wlan
@@ -74,3 +74,13 @@ for client in clients:
 scenario([], [], [False] * 13)
 machine.reset.assert_called_once()
 print("OK - Wi-Fi, MQTT, PINGRESP, republication, seuils de redémarrage")
+
+# Wi-Fi absent, puis cinq refus MQTT, puis reprise sans JSY.
+pulse = Mock()
+pulse.snapshot.side_effect = lambda data: data.update({"pulse/1/count": 42})
+online = Mock()
+online.sock.read.return_value = b"\xd0\x00"
+scenario([None, Done()], clients + [online], [False]*13 + [True]*20, [pulse])
+machine.reset.assert_not_called()
+online.publish.assert_called_once_with(b"JSY-MK-194G/pulse/1/count", b"42")
+print("OK - reprise réseau avec index, même sans JSY")

@@ -80,7 +80,7 @@ def check_ping(client):
         raise OSError("PINGRESP absent ou invalide")
 
 
-def supervise(wlan, modbus):
+def supervise(wlan, modbus, counters=()):
     client = None
     failures = 0
     last_values = {}
@@ -89,6 +89,9 @@ def supervise(wlan, modbus):
             close_client(client)
             client = None
             if not ensure_wifi(wlan):
+                if counters:
+                    print("Wi-Fi indisponible, index conservés")
+                    continue
                 print("Wi-Fi indisponible, redémarrage")
                 return reset()
         if client is None:
@@ -105,7 +108,9 @@ def supervise(wlan, modbus):
                 led.on()
 
         if client is not None:
-            data = modbus.read_data()
+            data = modbus.read_data() or {}
+            for counter in counters:
+                counter.snapshot(data)
             try:
                 if time.ticks_diff(time.ticks_ms(), last_ping) >= MQTT_PING_S * 1000:
                     check_ping(client)
@@ -120,9 +125,10 @@ def supervise(wlan, modbus):
                         last_values[key] = value
                         if DEBUG:
                             print("Publié MQTT:", topic, "=>", value)
-                        led.off()
-                        time.sleep_ms(50)
-                        led.on()
+                        if not key.startswith("pulse/"):
+                            led.off()
+                            time.sleep_ms(50)
+                            led.on()
                     failures = 0
             except OSError as error:
                 print("Session MQTT interrompue", error)
@@ -134,23 +140,24 @@ def supervise(wlan, modbus):
                 continue
             failures += 1
             if failures >= MQTT_ATTEMPTS:
-                print("Échecs MQTT répétés, redémarrage")
-                return reset()
+                if not counters:
+                    return reset()
+                print("MQTT indisponible, index conservés")
+                failures = 0
             time.sleep(MQTT_RETRY_S)
         else:
             time.sleep_ms(READ_INTERVAL)
 
 
 def main():
+    from pulses import build_inputs
+    counters = build_inputs(PULSE_INPUTS, (TX_PIN, RX_PIN, LED_PIN, 21, 22))
     wlan = network.WLAN(network.STA_IF)
     wlan.active(True)
-    if not ensure_wifi(wlan):
-        print("Wi-Fi indisponible, redémarrage")
-        return reset()
     uart = UART(UART_ID, baudrate=9600, bits=8, parity=None, stop=1,
                 tx=Pin(TX_PIN), rx=Pin(RX_PIN), timeout=100, timeout_char=15)
     modbus = ModbusJSY(uart, DEBUG)
-    supervise(wlan, modbus)
+    supervise(wlan, modbus, counters)
 
 
 if __name__ == "__main__":
