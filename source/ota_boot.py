@@ -212,6 +212,8 @@ def launch():
     recover()
     try:
         import app
+        if TRIAL and app.PROJECT_VERSION != manifest_at(NEW)["version"]:
+            raise RuntimeError("OTA: version du programme différente du manifeste")
         app.main()
         if TRIAL:
             raise RuntimeError("OTA: application terminée avant validation")
