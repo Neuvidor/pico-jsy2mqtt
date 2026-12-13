@@ -103,6 +103,13 @@ try:
         active(old)
         reject(lambda: m.handle(dict(op="install", token=token), False, journal))
         reject(lambda: m.handle(dict(op="install", token=token), True, Mock(checked=7, fault=False)))
+        m.handle(dict(op="install", token=token), True, journal)
+        m.abort_pending("MQTT interrompu")
+        m.perform(lambda: (_ for _ in ()).throw(AssertionError("Redémarrage différé")))
+        assert boot.state() == "idle" and m.action is None and m.phase == "error"
+        active(old)
+        m.handle(dict(op="cancel"), True, journal)
+        token = upload(m)
         arm(m, "install", token)
         assert boot.state() == "install"
         reboot()
