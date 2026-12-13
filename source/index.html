@@ -76,6 +76,12 @@ canvas{display:block;min-width:0}
  main{padding:32px 44px}#cards,#pulses{gap:24px}
  .power{font-size:42px}#pulses b{font-size:25px}canvas{height:clamp(120px,15vh,190px)}
 }
+#pulses .meter-card{width:100%;text-align:left;overflow-wrap:anywhere;min-width:0;margin:0 0 8px;padding:14px}
+#pulses .meter-card strong{display:block;color:var(--ink);font-size:16px}
+#pulses .meter-card b{display:block;font-size:clamp(18px,4vw,25px);margin:8px 0}
+#pulses .meter-card small{display:block;margin-top:6px}
+#pulses .meter-card:hover{background:#153143}
+#meterWarning,#meterErr{color:#ffb598}
 </style>
 <body>
 <nav aria-label="Navigation principale">
@@ -94,10 +100,13 @@ canvas{display:block;min-width:0}
 <h2 id="meters">Compteurs <small>4 entrées</small></h2><div class="box" id="pulses"></div>
 <details class="box" style="margin-top:12px"><summary>Diagnostic de restauration</summary>
 <div id="recovery" aria-live="polite"></div></details>
-<footer>Sélectionner une voie pour la personnaliser · Courbes sur 60 s</footer>
+<footer>Sélectionner une voie ou un compteur pour le personnaliser · Courbes sur 60 s</footer>
 </main>
-<dialog id="settings" aria-label="Réglages des voies"><h2>Choisir une voie</h2>
-<button id="choose0" disabled>Voie 1</button><button id="choose1" disabled>Voie 2</button><button id="back">Fermer</button></dialog>
+<dialog id="settings" aria-label="Réglages des voies et compteurs"><h2>Choisir une voie ou un compteur</h2>
+<button id="choose0" disabled>Voie 1</button><button id="choose1" disabled>Voie 2</button>
+<button id="meterChoose0" disabled>Compteur 1</button><button id="meterChoose1" disabled>Compteur 2</button>
+<button id="meterChoose2" disabled>Compteur 3</button><button id="meterChoose3" disabled>Compteur 4</button>
+<button id="back">Fermer</button></dialog>
 <dialog id="edit" aria-labelledby="title"><form id="form">
 <h2 id="title"></h2>
 <label>Nom<input name="name" required maxlength="32"></label>
@@ -113,9 +122,28 @@ canvas{display:block;min-width:0}
 <p id="err" role="alert"></p>
 <div class="line"><button type="button" id="cancel">Annuler</button><button>Enregistrer</button></div>
 </form></dialog>
+<dialog id="meterEdit" aria-labelledby="meterTitle"><form id="meterForm">
+<h2 id="meterTitle"></h2>
+<label>Nom<input name="name" required maxlength="32"></label>
+<div class="pair"><label>Icône<select name="icon"><option>💧</option><option>⚡</option><option>🔥</option><option>◉</option><option>⌂</option><option>↯</option></select></label>
+<label>Couleur<input type="color" name="color"></label></div>
+<div class="pair"><label>Coefficient par impulsion<input name="weight" inputmode="decimal" maxlength="20" required></label>
+<label>Unité<input name="unit" maxlength="12" list="meterUnits" required></label></div>
+<datalist id="meterUnits"><option value="L"><option value="m³"><option value="kWh"><option value="imp"></datalist>
+<small>Exemples : 1 L/impulsion ; 0,001 m³/impulsion ; 0,25 L/impulsion. Décimale positive, jusqu’à 9 chiffres après la virgule.</small>
+<label><input name="enabled" type="checkbox"> Afficher les valeurs dans l’interface</label>
+<small>Même masqué, le compteur continue de compter et de publier sur MQTT.</small>
+<p id="meterPreview"></p>
+<p id="meterWarning" hidden>Modifier l’unité ou le coefficient recalcule tout l’index. Attention aux discontinuités des statistiques Home Assistant.</p>
+<label id="meterConfirm" hidden><input name="confirm" type="checkbox"> J’accepte le recalcul de l’index total.</label>
+<label>Clé de modification<input type="password" name="key" autocomplete="off" required></label>
+<small>Définir WEB_EDIT_KEY sur la carte pour autoriser l’écriture.</small>
+<p id="meterErr" role="alert"></p>
+<div class="line"><button type="button" id="meterCancel">Annuler</button><button>Enregistrer</button></div>
+</form></dialog>
 <script>
 const $=id=>document.getElementById(id), formEl=$('form'), fields=formEl.elements;
-let rows, draft, index, historyData=[[],[]], busy=false;
+let rows, draft, index, historyData=[[],[]], busy=false, meterRows, meterCounts, meterIndex, meterBefore;
 const fmt=(v,n)=>v==null?'—':Number(v).toLocaleString('fr-FR',{minimumFractionDigits:n,maximumFractionDigits:n});
 function add(parent,tag,text,cls){
  const node=document.createElement(tag);node.textContent=text;node.className=cls||'';parent.append(node);return node
@@ -133,7 +161,7 @@ function graph(parent,i,v,color){
  for(const [t,p] of h)g.lineTo(w*(1-(now-t)/60000),height*(hi===lo?0.5:0.94-0.88*(p-lo)/(hi-lo)));g.stroke()
 }
 function render(s){
- const d=s.data;rows=s.rows;
+ const d=s.data;rows=s.rows;meterRows=s.meters;meterCounts=s.meter_counts;
  $('version').textContent=s.version?'· v'+s.version:'';
  $('link').textContent='● En ligne';$('link').style.color='#42e6bc';
  const status=$('status');status.className='status';status.textContent='';
@@ -162,7 +190,17 @@ function render(s){
   j.states.forEach((state,i)=>line(panel,'Voie '+(i+1),state+(j.pending[i]?' · +'+j.pending[i]+' imp. en attente':'')));
  }else panel.textContent='Diagnostic indisponible';
  $('pulses').textContent='';
- for(let i=1;i<=4;i++){const k='pulse/'+i+'/';line($('pulses'),'Compteur '+i,d[k+'total']==null?'Attente MQTT':String(d[k+'total']).replace('.',',')+' '+(d[k+'unit']||''))}
+ for(let i=0;i<4;i++){
+ const k='pulse/'+(i+1)+'/',r=meterRows?.[i],choice=$('meterChoose'+i);
+ choice.disabled=!r;choice.textContent=r?r.icon+' '+r.name:'Compteur '+(i+1);
+ if(!r){line($('pulses'),'Compteur '+(i+1),d[k+'total']==null?'Attente MQTT':String(d[k+'total']).replace('.',',')+' '+(d[k+'unit']||''));continue}
+ const card=add($('pulses'),'button','','meter-card');card.type='button';card.style.setProperty('--ink',r.color);card.onclick=()=>openMeter(i);
+ add(card,'strong',r.icon+' '+r.name+' ✎');
+ add(card,'b',!r.enabled?'Masqué':d[k+'total']==null?'Attente MQTT':String(d[k+'total']).replace('.',',')+' '+(d[k+'unit']||''));
+ if(r.enabled&&meterCounts?.[i]!=null)add(card,'small',meterCounts[i]+' impulsions brutes');
+ add(card,'small',String(r.weight).replace('.',',')+' '+r.unit+'/imp');
+ if(!r.enabled)add(card,'small','Comptage et MQTT actifs');
+ }
 }
 $('prefs').onclick=()=>$('settings').showModal();
 $('back').onclick=()=>$('settings').close();
@@ -182,6 +220,53 @@ formEl.onsubmit=async e=>{
  if(!res.ok)throw Error(res.status===403?'Clé refusée ou lecture seule.':'Vérifier les champs et la mémoire.');
  rows=draft;historyData[index]=[];$('edit').close();await refresh()
  }catch(err){$('err').textContent=err.message}finally{busy=false}
+};
+const meterForm=$('meterForm'),mf=meterForm.elements;
+for(let i=0;i<4;i++)$('meterChoose'+i).onclick=()=>{$('settings').close();openMeter(i)};
+function meterDraft(){
+ const r={};
+ for(const k of Object.keys(meterBefore))r[k]=mf.namedItem(k).type==='checkbox'?mf.namedItem(k).checked:mf.namedItem(k).value.trim();
+ r.weight=r.weight.replace(',','.');return r
+}
+function meterChanged(r){return r.weight!==meterBefore.weight||r.unit!==meterBefore.unit}
+function meterPreview(){
+ if(!meterBefore)return;
+ const r=meterDraft(),changed=meterChanged(r);
+ $('meterWarning').hidden=$('meterConfirm').hidden=!changed;
+ if(!changed)mf.namedItem('confirm').checked=false;
+ const count=meterCounts?.[meterIndex];
+ let result='Aperçu indisponible';
+ if(count!=null&&/^\d+(\.\d{1,9})?$/.test(r.weight)){
+  try{
+   const [a,b='']=r.weight.split('.'),n=BigInt(a+b);
+   if(n>0n&&n<=1000000000n*10n**BigInt(b.length)){
+    let value=(BigInt(count)*n).toString().padStart(b.length+1,'0');
+    if(b.length)value=value.slice(0,-b.length)+','+value.slice(-b.length);
+    result='Total recalculé : '+value+' '+r.unit
+   }
+  }catch{}
+ }
+ $('meterPreview').textContent=result;
+}
+function openMeter(i){
+ if(!meterRows?.[i])return;
+ meterIndex=i;meterBefore={...meterRows[i]};$('meterTitle').textContent='Compteur '+(i+1);
+ for(const [k,v] of Object.entries(meterBefore))mf.namedItem(k)[typeof v==='boolean'?'checked':'value']=v;
+ mf.namedItem('confirm').checked=false;$('meterErr').textContent='';meterPreview();$('meterEdit').showModal()
+}
+mf.namedItem('weight').oninput=mf.namedItem('unit').oninput=()=>{mf.namedItem('confirm').checked=false;meterPreview()};
+$('meterCancel').onclick=()=>$('meterEdit').close();
+$('meterEdit').onclose=()=>{mf.namedItem('key').value='';mf.namedItem('confirm').checked=false};
+meterForm.onsubmit=async e=>{
+ e.preventDefault();if(busy)return;
+ const row=meterDraft();
+ if(meterChanged(row)&&!mf.namedItem('confirm').checked){$('meterErr').textContent='Confirmer le recalcul du total.';return}
+ busy=true;
+ try{
+ const res=await fetch('/meters',{method:'POST',headers:{'X-Edit-Key':mf.namedItem('key').value},body:JSON.stringify({index:meterIndex,before:meterBefore,row})});
+ if(!res.ok)throw Error(res.status===403?'Clé refusée ou lecture seule.':res.status===409?'Réglages modifiés ailleurs. Fermer puis rouvrir le compteur.':'Vérifier les champs et la mémoire.');
+ $('meterEdit').close();await refresh()
+ }catch(err){$('meterErr').textContent=err.message}finally{busy=false}
 };
 async function refresh(){
  try{const res=await fetch('/state',{signal:AbortSignal.timeout?.(15000)});if(!res.ok)throw Error();render(await res.json())}
