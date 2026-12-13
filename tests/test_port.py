@@ -14,6 +14,7 @@ pin.OUT = 1
 machine = Mock(Pin=pin)
 machine.UART.return_value = uart
 wifi = Mock()
+wifi.WLAN.return_value.isconnected.side_effect = iter([False] + [True] * 30)
 mqtt = Mock()
 client = mqtt.MQTTClient.return_value
 modules = {"machine": machine, "network": wifi, "umqtt.simple": mqtt,
@@ -30,10 +31,12 @@ def frame(power):
 # Simulation de la détection à 9600 bauds, adresse 2, puis de trois cycles.
 uart.any.side_effect = [False] * 21 + [True] * 4 + [StopTest()]
 uart.read.side_effect = [b"\x02\x03", frame(2300000), frame(2300000), frame(2200000)]
-with patch.dict(sys.modules, modules), patch("time.sleep"), patch("time.sleep_ms", create=True):
+with patch.dict(sys.modules, modules), patch("time.sleep"), patch("time.sleep_ms", create=True), \
+        patch("time.ticks_ms", return_value=0, create=True), \
+        patch("time.ticks_diff", return_value=0, create=True):
     runpy.run_path("source/boot.py")
     try:
-        runpy.run_path("source/main.py")
+        runpy.run_path("source/main.py", run_name="__main__")
     except StopTest:
         pass
 

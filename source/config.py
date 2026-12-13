@@ -22,3 +22,10 @@ UART_ID = 2
 TX_PIN = 17
 RX_PIN = 16
 LED_PIN = 2  # Vérifier le routage de D2 sur la carte
+
+# Supervision réseau inspirée de la passerelle Aldes
+WIFI_WAIT_S = 10
+MQTT_ATTEMPTS = 5
+MQTT_RETRY_S = 10
+MQTT_TIMEOUT_S = 5
+MQTT_PING_S = 30

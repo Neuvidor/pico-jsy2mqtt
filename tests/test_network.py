@@ -1,0 +1,76 @@
+"""Tests hors carte de la supervision Wi-Fi et MQTT."""
+import runpy
+import struct
+import sys
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, "source")
+machine = Mock()
+mqtt = Mock()
+modules = {"machine": machine, "network": Mock(), "umqtt.simple": mqtt,
+           "ustruct": struct}
+with patch.dict(sys.modules, modules):
+    app = runpy.run_path("source/main.py")
+run = app["supervise"]
+clock = Mock()
+clock.ticks_ms.return_value = 0
+clock.ticks_diff.return_value = 0
+run.__globals__.update(time=clock, DEBUG=False)
+
+class Done(Exception):
+    pass
+
+sample = {"v%d" % i: i for i in range(13)}
+
+def scenario(events, clients, links=None):
+    wlan = Mock()
+    wlan.isconnected.return_value = True
+    wlan.isconnected.side_effect = links
+    bus = Mock()
+    bus.read_data.side_effect = events
+    mqtt.MQTTClient.side_effect = clients
+    machine.reset.reset_mock()
+    try:
+        run(wlan, bus)
+    except Done:
+        pass
+    return wlan
+
+first, second = Mock(), Mock()
+wlan = scenario([sample, sample, Done()], [first, second],
+                [True, False, False, True, True, True])
+wlan.connect.assert_called_once()
+first.sock.close.assert_called_once()
+assert first.publish.call_count == second.publish.call_count == 13
+machine.reset.assert_not_called()
+
+first, second = Mock(), Mock()
+first.publish.side_effect = [None, OSError()]
+scenario([sample, sample, Done()], [first, second])
+first.sock.close.assert_called_once()
+assert second.publish.call_count == 13
+machine.reset.assert_not_called()
+
+clock.ticks_diff.return_value = 30000
+for reply in (b"", b"bad", OSError("timeout")):
+    first, second = Mock(), Mock()
+    first.sock.read.side_effect = [reply]
+    second.sock.read.return_value = b"\xd0\x00"
+    scenario([sample, sample, Done()], [first, second])
+    first.ping.assert_called_once()
+    first.sock.close.assert_called_once()
+    assert second.publish.call_count == 13
+    machine.reset.assert_not_called()
+
+clients = [Mock() for _ in range(5)]
+for client in clients:
+    client.connect.side_effect = OSError()
+scenario([], clients)
+machine.reset.assert_called_once()
+for client in clients:
+    client.connect.assert_called_once_with(timeout=5)
+    client.sock.close.assert_called_once()
+
+scenario([], [], [False] * 13)
+machine.reset.assert_called_once()
+print("OK - Wi-Fi, MQTT, PINGRESP, republication, seuils de redémarrage")
