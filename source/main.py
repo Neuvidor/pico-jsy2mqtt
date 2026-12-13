@@ -1,12 +1,14 @@
 
-from machine import UART, Pin, reset
+from machine import UART, Pin, reset, Timer
 import network
 import time
 from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
-PROJECT_VERSION = "1.2.1"
+PROJECT_VERSION = "1.2.2"
+# Compatibilité avec un config.py V1.2.1 conservé sur la carte.
+MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 
 
 def git_blob(path):
@@ -48,19 +50,64 @@ if DEBUG:
 # --------------- LED ---------------- #
 led = Pin(LED_PIN, Pin.OUT)
 
-def led_blink(duration_ms=200, repeat=3, interval_ms=200):
-    for _ in range(repeat):
-        led.on()
-        time.sleep_ms(duration_ms)
-        led.off()
-        time.sleep_ms(interval_ms)
+# Timer 0 est réservé au journal RTC. Une seule impulsion LED par lot.
+led_timer = Timer(1)
 
-def led_success_sequence():
-    led_blink(duration_ms=100, repeat=3, interval_ms=100)
+
+def led_ready(timer):
     led.on()
-    time.sleep(1)
+
+
+def indicate_batch():
     led.off()
-    time.sleep(1)
+    led_timer.init(mode=Timer.ONE_SHOT, period=50, callback=led_ready)
+
+
+def retained(client, key, payload):
+    client.publish((MQTT_TOPIC_BASE + "/" + key).encode(), payload, retain=True)
+
+
+SCALES = {"voltage": 10, "current": 100, "power": 1, "energy_pos": 1000,
+          "energy_neg": 1000, "power_factor": 100, "frequency": 100}
+
+
+def changed(key, value, previous):
+    if value == previous:
+        return False
+    if key.startswith("pulse/"):
+        return True
+    metric = key[4:] if (key.startswith("ch1_") or key.startswith("ch2_")) else key
+    step = MQTT_MIN_STEPS.get(metric, 1)
+    if step <= 1:
+        return True
+    scale = SCALES.get(metric)
+    if not scale:
+        return True
+    if metric == "power" and (value == 0 or previous == 0 or (value < 0) != (previous < 0)):
+        return True
+    return abs(round(value * scale) - round(previous * scale)) >= step
+
+
+def publish_batch(client, data, rows, cache):
+    sent = False
+    for i, row in enumerate(rows):
+        prefix = "ch%d_" % (i + 1)
+        if not row["enabled"] and prefix not in cache:
+            # Un message retained vide efface la dernière valeur du broker.
+            for field in ("power", "voltage", "current", "power_factor", "energy_pos", "energy_neg"):
+                retained(client, prefix + field, b"")
+            cache[prefix] = None
+    for key, value in data.items():
+        if key in cache and not changed(key, value, cache[key]):
+            continue
+        retained(client, key, str(value).encode())
+        cache[key] = value
+        sent = True
+        if DEBUG:
+            print("Publié MQTT:", key, "=>", value)
+    if sent:
+        indicate_batch()
+
 
 def ensure_wifi(wlan):
     if wlan.isconnected():
@@ -76,15 +123,15 @@ def ensure_wifi(wlan):
     for _ in range(WIFI_WAIT_S):
         if wlan.isconnected():
             break
-        led_blink(500, 1, 500)
+        time.sleep_ms(1000)
     if not wlan.isconnected():
         return False
     print("Wi-Fi connecté", wlan.ifconfig())
-    led_success_sequence()
     return True
 
 
 def close_client(client):
+    led_timer.deinit()
     led.off()
     if client is not None and getattr(client, "sock", None) is not None:
         try:
@@ -101,6 +148,7 @@ def connect_mqtt():
         keepalive=2 * MQTT_PING_S,
     )
     try:
+        client.set_last_will((MQTT_TOPIC_BASE + "/status").encode(), b"offline", retain=True)
         client.connect(timeout=MQTT_TIMEOUT_S)
     except Exception:
         close_client(client)
@@ -133,7 +181,6 @@ def supervise(wlan, modbus, counters=(), web=None):
                 return reset()
         if client is None:
             print("Connexion MQTT", failures + 1)
-            led_blink(500, 3, 500)
             try:
                 client = connect_mqtt()
             except Exception as error:
@@ -142,35 +189,42 @@ def supervise(wlan, modbus, counters=(), web=None):
                 publish_version(client)
                 last_values.clear()
                 last_ping = time.ticks_ms()
-                led_success_sequence()
+                js_online = None
+                misses = 0
+                announce = True
                 led.on()
 
         if client is not None:
+            started = time.ticks_ms()
             data = modbus.read_data() or {}
+            valid = bool(data)
             for counter in counters:
                 counter.snapshot(data)
             if web:
                 web.poll(data, True, last_values)
-            data = channels.apply(data, web.rows if web else rows)
+            active = web.rows if web else rows
+            data = channels.apply(data, active)
             try:
                 if time.ticks_diff(time.ticks_ms(), last_ping) >= MQTT_PING_S * 1000:
                     check_ping(client)
                     last_ping = time.ticks_ms()
                     failures = 0
-                if data:
-                    for key, value in data.items():
-                        if key in last_values and last_values[key] == value:
-                            continue
-                        topic = MQTT_TOPIC_BASE + "/" + key
-                        client.publish(topic.encode(), str(value).encode())
-                        last_values[key] = value
-                        if DEBUG:
-                            print("Publié MQTT:", topic, "=>", value)
-                        if not key.startswith("pulse/"):
-                            led.off()
-                            time.sleep_ms(50)
-                            led.on()
-                    failures = 0
+                misses = 0 if valid else min(3, misses + 1)
+                if not valid and (js_online is None or (js_online and misses == 3)):
+                    retained(client, "modbus/status", b"offline")
+                    js_online = False
+                if valid and not js_online:
+                    for key in list(last_values):
+                        if key == "frequency" or (key.startswith("ch") and len(key) > 4):
+                            del last_values[key]
+                publish_batch(client, data, active, last_values)
+                if valid and not js_online:
+                    retained(client, "modbus/status", b"online")
+                    js_online = True
+                if announce:
+                    retained(client, "status", b"online")
+                    announce = False
+                failures = 0
             except OSError as error:
                 print("Session MQTT interrompue", error)
                 close_client(client)
@@ -197,7 +251,8 @@ def supervise(wlan, modbus, counters=(), web=None):
             else:
                 time.sleep(MQTT_RETRY_S)
         else:
-            time.sleep_ms(READ_INTERVAL)
+            elapsed = time.ticks_diff(time.ticks_ms(), started)
+            time.sleep_ms(max(0, READ_INTERVAL - elapsed))
 
 
 def main():

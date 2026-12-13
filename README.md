@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.2 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.2.2 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -33,9 +33,29 @@ Valider une voie à faible débit puis au débit maximal prévu. Comparer les va
 4. Vérifier `from esp32 import PCNT` (API MicroPython v1.27.0). Copier config.py, channels.py, dashboard.py, index.html, index_store.py, pulses.py, modbus_lib.py, boot.py puis main.py à la racine de la carte. Redémarrer. La console USB reste accessible sur UART0.
 5. Pour un essai en parallèle du Pico, modifier **MQTT_CLIENT_NAME et MQTT_TOPIC_BASE** sur l’ESP32 et utiliser un JSY distinct. Pour le remplacement, arrêter le Pico avant de reprendre ses paramètres.
 
+## V1.2.2 · Publication MQTT sur changement
+
+Depuis la V1.2.1, transférer main.py et dashboard.py. Dans la copie locale de config.py, conserver les identifiants, les réglages Web et les compteurs. Mettre READ_INTERVAL à 350 et reprendre MQTT_MIN_STEPS du modèle. Redémarrer sans couper le 5 V pour préserver la mémoire RTC.
+
+Les valeurs sont publiées en QoS 0 avec retain=True. Le broker garde la dernière valeur par topic, sans garantie de livraison ni historique des variations intermédiaires. Le ping toutes les 30 s ne republie aucune mesure.
+
+| Événement | Messages |
+|---|---|
+| Démarrage ou reconnexion MQTT | Version, empreinte, état des liaisons et toutes les mesures disponibles |
+| Variation | Uniquement les valeurs qui ont changé depuis leur dernière publication |
+| Impulsions entre deux lectures | Derniers count et total cumulés, sans renvoi de unit si inchangée |
+| Changement de réglage Web | Actualisation de la voie concernée. Désactivation : effacement des six valeurs retenues par messages vides |
+| JSY absent au démarrage ou trois lectures manquées à la suite | modbus/status passe à offline. Les PCNT restent actifs |
+| Retour du JSY | Toutes les mesures électriques actives puis modbus/status à online |
+| Perte de la session ESP32 | Le broker publie le Last Will offline sur status dès détection de la déconnexion |
+
+Pour les mesures électriques, configurer dans Home Assistant les deux disponibilités **JSY-MK-194G/status** et **JSY-MK-194G/modbus/status** en mode `all`. Pour les compteurs, seule la première est nécessaire. Adapter le préfixe à MQTT_TOPIC_BASE. Les valeurs sont `online` et `offline`. Le broker peut encore présenter un état Modbus ancien si l’ESP32 est déconnecté. Aucune configuration Home Assistant n’est créée automatiquement.
+
+MQTT_MIN_STEPS exprime les seuils en multiples de la résolution du pilote (0,1 V, 0,01 A, 1 W, 0,01 Hz, 0,01 de facteur de puissance, 0,001 kWh). Exemple : voltage à 3 exige un écart de 0,3 V depuis la dernière valeur publiée. Par défaut, toute variation visible est transmise. Les passages par zéro et les changements de signe de puissance restent prioritaires.
+
 ## V1.2.1 · Affichage adaptatif et identification MQTT
 
-Lors de la mise à jour depuis la V1.2, transférer ensemble main.py, dashboard.py et index.html à la racine de la carte. Conserver config.py et channels.json. Redémarrer puis actualiser le navigateur.
+Lors de la mise à jour depuis la V1.2, transférer ensemble main.py, dashboard.py et index.html à la racine de la carte. Conserver les réglages locaux et channels.json, en appliquant les paramètres V1.2.2 ci-dessus. Redémarrer puis actualiser le navigateur.
 
 | Largeur CSS | Navigation | Compteurs | Réglages des voies |
 |---|---|---|---|
@@ -50,7 +70,7 @@ La navigation pointe vers les mesures, les compteurs, le diagnostic de connexion
 
 | Topic par défaut | Contenu |
 |---|---|
-| JSY-MK-194G/version | 1.2.1, défini par PROJECT_VERSION dans main.py et affiché sur la page |
+| JSY-MK-194G/version | 1.2.2, défini par PROJECT_VERSION dans main.py et affiché sur la page |
 | JSY-MK-194G/main_git_blob | 12 premiers caractères du SHA-1 Git de main.py calculé au démarrage ou indisponible |
 
 Comparer le second message au début de la sortie de `git hash-object source/main.py`. Il identifie uniquement le fichier principal, y compris les fins de ligne. Il ne couvre ni les autres fichiers ni les réglages. Incrémenter PROJECT_VERSION pour chaque nouvelle livraison. Le broker peut conserver ces valeurs quand la carte est hors ligne. Vérifier la connexion séparément.
@@ -130,7 +150,7 @@ Utiliser uniquement des signaux 3,3 V côté ESP32. Vérifier l’alimentation e
 - Au démarrage, vérifier le Wi-Fi, MQTT puis la détection Modbus (adresses 1 à 10, neuf débits). Activer DEBUG pour lire l’adresse et le débit.
 - S’abonner à `JSY-MK-194G/#` avant le démarrage. Attendre 13 mesures JSY et 12 valeurs PCNT initiales puis uniquement les variations.
 - Pour chaque préfixe `ch1_` et `ch2_`, vérifier voltage, current, power (signée), energy_pos, energy_neg et power_factor. La fréquence utilise le topic commun frequency.
-- Comparer les deux puissances et les index avec les relevés du Pico. READ_INTERVAL est une pause en millisecondes après chaque cycle.
+- Comparer les deux puissances et les index avec les relevés du Pico. READ_INTERVAL est la période cible en ms entre débuts de lecture en ligne. Les délais réseau, Web ou série peuvent la dépasser.
 ## Modbus RTU · JSY-MK-194G
 
 Une seule carte JSY sur la liaison. Détection par lecture seule des 14 registres à partir de 0x0048 ([manuel §4.4.1](https://mathieu.carbou.me/MycilaJSY/JSY-MK-194G.pdf)). La première réponse valide fournit les mesures. Pas de contrôle du modèle si un autre appareil utilise le même format.
@@ -145,25 +165,22 @@ Une seule carte JSY sur la liaison. Détection par lecture seule des 14 registre
 Adaptation de [la passerelle Aldes](https://github.com/Neuvidor/Open-connect-box/blob/6205012a3b093ccdb9417776ef3fbc7bea4e4a3e/Software/Raspberry%20Pico%20W/uAldes/main.py). Réglages dans config.py.
 
 - Au démarrage et après une perte Wi-Fi, laisser 10 s à la station pour se connecter, puis renouveler les tentatives en conservant les compteurs actifs.
-- En cas d’erreur réseau, fermer la socket et ouvrir une nouvelle session. Après cinq échecs MQTT consécutifs, reprendre un cycle de tentatives sans redémarrage. Pause de 10 s entre les échecs, en plus de la séquence LED et du temps de connexion.
+- En cas d’erreur réseau, fermer la socket et ouvrir une nouvelle session. Après cinq échecs MQTT consécutifs, reprendre un cycle de tentatives sans redémarrage. Pause de 10 s entre les échecs, hors temps de connexion et de traitement.
 - Délai de socket de 5 s, hors résolution DNS. Keepalive de 60 s et vérification de PINGRESP toutes les 30 s. La lecture directe de PINGRESP suppose un client uniquement éditeur en QoS 0 sans abonnement.
 - Après reconnexion, publier le premier relevé complet puis les changements. Les PCNT continuent de compter pendant les tentatives. Le JSY est interrogé entre les essais MQTT si le serveur Web est actif. Seuls les cumuls sont récupérés, sans historique intermédiaire.
 
 ### Essais
 
-Depuis la racine, lancer `python3 tests/test_modbus.py`, `python3 tests/test_port.py`, `python3 tests/test_network.py`, `python3 tests/test_pulses.py` et `python3 tests/test_index_store.py`. Ces simulations utilisent des doublures du matériel et du réseau. Sur carte, couper puis rétablir séparément le point d’accès et le broker de test. Vérifier la reprise des 25 topics de mesure et des deux topics de version et la stabilité au repos pendant plusieurs cycles de ping.
+Depuis la racine, lancer `python3 tests/test_modbus.py`, `python3 tests/test_port.py`, `python3 tests/test_network.py`, `python3 tests/test_pulses.py` et `python3 tests/test_index_store.py`. Ces simulations utilisent des doublures du matériel et du réseau. Sur carte, couper puis rétablir séparément le point d’accès et le broker de test. Vérifier la reprise des 25 topics de mesure et des deux topics de version, des deux disponibilités et la stabilité au repos pendant plusieurs cycles de ping.
 
 ## Comportement de la LED
 
 | Phase              | État de la LED                   |
 |--------------------|----------------------------------|
 | Boot               | Allumée 2 s, puis éteinte        |
-| Connexion WiFi     | Clignotement lent 1 Hz           |
-| Connexion MQTT     | Clignotement lent 1 Hz           |
-| Connexion réussie  | 3 clignotements rapides + fixe 1 s + OFF |
-| Fonctionnement     | Allumée fixe                     |
-| Publication MQTT   | Extinction 50 ms puis allumée    |
-
+| Connexion Wi-Fi ou MQTT | Éteinte pendant les tentatives |
+| Session MQTT active | Allumée |
+| Lot de mesures publié | Extinction de 50 ms par Timer 1, sans attente dans la boucle |
 
 ## 📄 Licence
 

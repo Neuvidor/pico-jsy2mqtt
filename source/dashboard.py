@@ -81,6 +81,11 @@ class Dashboard:
         rows = channels.validate(json.loads(body.decode()))
         if rows != self.rows:
             channels.save(rows)
+            for i, row in enumerate(rows):
+                if row != self.rows[i]:
+                    prefix = "ch%d_" % (i + 1)
+                    for key in list(cache):
+                        if key.startswith(prefix):
+                            del cache[key]
             self.rows = rows
-            cache.clear()
         self.reply(client, "200 OK", b"{}")

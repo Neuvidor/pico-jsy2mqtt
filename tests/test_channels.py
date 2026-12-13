@@ -33,8 +33,10 @@ with tempfile.TemporaryDirectory() as tmp:
              "ch1_energy_pos": 1, "frequency": 50, "pulse/1/count": 10}
         assert raw["ch1_power"] == 42
         assert post(rows) == b"200" and not os.path.exists("channels.json.bak")
+        cache.update({"ch1_power": 42, "ch2_power": 3, "pulse/1/count": 10})
         rows[0]["name"] = "Pompe"
         assert post(rows) == b"200"
+        assert cache == {"ch2_power": 3, "pulse/1/count": 10}
         with open("channels.json","w") as out:
             out.write("{")
         assert channels.load()[0]["name"] == "Électricité"

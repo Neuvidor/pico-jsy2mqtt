@@ -15,7 +15,12 @@ MQTT_TOPIC_BASE = "JSY-MK-194G"
 MQTT_CLIENT_NAME = "JSY-MK-194G"
 
 # Lecture capteurs
-READ_INTERVAL = 200  # en ms
+READ_INTERVAL = 350  # période cible entre deux débuts de lecture, en ms
+# Multiples de la résolution du pilote. 1 = toute variation visible.
+MQTT_MIN_STEPS = {
+    "voltage": 1, "current": 1, "power": 1, "power_factor": 1,
+    "frequency": 1, "energy_pos": 1, "energy_neg": 1,
+}
 
 # ESP32-WROOM-32D HW-394. UART0 reste disponible pour la console.
 UART_ID = 2
