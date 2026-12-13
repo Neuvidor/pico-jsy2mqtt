@@ -262,6 +262,9 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
     import ota_boot
     rows = None if web else channels.load()
     meter_rows = meters.load(False) if counters and not web else None
+    # Sans meters.json, les PCNT utilisent PULSE_INPUTS ; publier aussi ces
+    # noms et coefficients par défaut, sans modifier les calculs des PCNT.
+    meter_metadata_rows = meters.defaults() if counters and not web and meter_rows is None else None
     manager = getattr(web, "ota", None) if web else None
     client = None
     failures = 0
@@ -335,7 +338,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None):
                 if journal is not None and journal.protected and not journal.marked:
                     journal.protect()
                 publish_batch(client, data, active, last_values, journal)
-                publish_metadata(client, wlan, active, active_meters, metadata_cache, refresh_network)
+                publish_metadata(client, wlan, active, active_meters or meter_metadata_rows,
+                                 metadata_cache, refresh_network)
                 if valid and not js_online:
                     retained(client, "modbus/status", b"online")
                     js_online = True
