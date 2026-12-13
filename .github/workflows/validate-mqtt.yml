@@ -1,0 +1,22 @@
+name: Validation MQTT V1.5
+on:
+  push:
+    branches: [esp32-v1.5.0-validation]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run existing and new tests
+        run: |
+          set -e
+          for test in tests/test_*.py; do
+            echo "=== $test ==="
+            python3 "$test"
+          done
+      - name: Verify manifest
+        run: |
+          python3 tools/build_ota_manifest.py HEAD
+          cat ota-manifest.json
