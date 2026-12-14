@@ -1,0 +1,35 @@
+name: Validation V1.6.6
+on:
+  push:
+    branches: [esp32-v1.6.6-validation]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -e
+          python3 -c 'from pathlib import Path; s=Path("source/index.html").read_text(); assert "Attente MQTT" not in s; Path("/tmp/jsy-ui.js").write_text(s.split("<script>")[1].split("</script>")[0])'
+          node --check /tmp/jsy-ui.js
+          for test in tests/test_*.py; do
+            echo "=== $test ==="
+            python3 "$test"
+          done
+          python3 tools/build_ota_manifest.py HEAD
+          cat ota-manifest.json
+  micropython:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build MicroPython v1.27.0 (Unix)
+        run: |
+          git clone --depth 1 --branch v1.27.0 https://github.com/micropython/micropython.git /tmp/mpy
+          make -C /tmp/mpy/mpy-cross -j2
+          make -C /tmp/mpy/ports/unix submodules
+          make -C /tmp/mpy/ports/unix -j2
+      - name: MicroPython compatibility
+        run: |
+          /tmp/mpy/ports/unix/build-standard/micropython tests/micropython_smoke.py
+          for f in source/*.py; do /tmp/mpy/mpy-cross/build/mpy-cross -o /tmp/check.mpy "$f"; done
