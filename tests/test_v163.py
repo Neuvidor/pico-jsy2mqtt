@@ -30,8 +30,8 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(time,"ticks_diff",lambda
     j=local(Memory(),prefix)
     j.restore((195,None,None,None))
     assert j.flash_pending and j.publish_mask==0
-    assert j.flash_tick(0) and j.publish_mask==1 and j.flash_writes==1
-    assert j.flash_tick(1000) and j.flash_writes==1
+    assert j.flash_tick(0) and j.publish_mask==1 and j.flash_writes==2
+    assert j.flash_tick(1000) and j.flash_writes==2
     j=local(Memory(),prefix)
     assert j.local_source=="flash" and j.checked==0
     check_local(j,0,195)
@@ -56,7 +56,12 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(time,"ticks_diff",lambda
         assert not j.flash_tick(0) and j.publish_mask==0
     assert not j.flash_tick(4999)
     assert j.flash_tick(5000) and j.publish_mask==1
-    # Coupure après publication 203: ne pas réadditionner le delta 4.
+    # La seconde copie ne doit plus contenir le delta 4 après publication.
+    flash=store.FlashBackup(prefix)
+    for i in range(2):
+        with open(flash.path(i),"rb") as f: assert f.read()==flash.record
+    with open(flash.path(flash.slot),"wb") as f: f.write(b"torn")
+    # Coupure après publication 203 + corruption d'une copie : ne pas réadditionner le delta 4.
     j=local(Memory(),prefix)
     j.restore((203,None,None,None))
     assert j.flash_tick(0) and j.saved[0]==203
