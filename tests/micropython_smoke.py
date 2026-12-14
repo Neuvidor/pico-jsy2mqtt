@@ -68,7 +68,7 @@ import select
 
 listener=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
 listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-listener.bind(("127.0.0.1",38183))
+listener.bind(socket.getaddrinfo("127.0.0.1",38183,socket.AF_INET,socket.SOCK_STREAM)[0][-1])
 listener.listen(1)
 listener.setblocking(False)
 poll=select.poll()
