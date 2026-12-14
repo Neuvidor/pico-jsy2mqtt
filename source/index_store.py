@@ -119,12 +119,7 @@ class FlashBackup:
     def path(self, slot):
         return self.prefix + "-%d.bin" % slot
 
-    def write(self, record):
-        if not decode(record):
-            raise ValueError("Sauvegarde Flash invalide")
-        if record == self.record:
-            return False
-        slot = 0 if self.slot is None else 1-self.slot
+    def _write_slot(self, slot, record):
         with open(self.path(slot), "wb") as stream:
             if stream.write(record) != len(record):
                 raise OSError("Écriture Flash incomplète")
@@ -134,7 +129,27 @@ class FlashBackup:
             if stream.read(SLOT+1) != record:
                 raise OSError("Sauvegarde Flash non confirmée")
         self.record, self.slot = record, slot
-        return True
+
+    def write(self, record, mirror=False):
+        if not decode(record):
+            raise ValueError("Sauvegarde Flash invalide")
+        writes = 0
+        if record != self.record:
+            self._write_slot(0 if self.slot is None else 1-self.slot, record)
+            writes += 1
+        if mirror:
+            # Avant la première publication d'une base rapprochée, éliminer
+            # aussi l'ancienne copie qui pourrait contenir un delta déjà publié.
+            other = 1-self.slot
+            try:
+                with open(self.path(other), "rb") as stream:
+                    old = stream.read(SLOT+1)
+            except OSError:
+                old = None
+            if old != record:
+                self._write_slot(other, record)
+                writes += 1
+        return writes
 
 
 def marker_exists():
@@ -251,8 +266,7 @@ class Journal:
             if record is not None:
                 if decode(record)[0] != self.seq:
                     raise OSError("Séquence locale incohérente")
-                if self.flash.write(record):
-                    self.flash_writes += 1
+                self.flash_writes += self.flash.write(record, mirror=self.flash_pending)
             self.flash_at = now
             self.flash_error = ""
             self.flash_pending = False
