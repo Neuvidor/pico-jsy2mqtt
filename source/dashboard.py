@@ -8,6 +8,66 @@ import time
 import binascii
 
 
+class HttpSocket:
+    """Délai total indépendant du nombre de recv/send et écritures partielles."""
+    def __init__(self, raw, now, elapsed, budget=2000):
+        import select
+        self.raw, self.now, self.elapsed = raw, now, elapsed
+        self.start, self.budget = now(), budget
+        self.sent = 0
+        self.poller = select.poll()
+        raw.setblocking(False)
+        self.poller.register(raw, 0)
+
+    def wait(self, flags):
+        import select
+        self.poller.modify(self.raw, flags)
+        while self.elapsed(self.now(), self.start) < self.budget:
+            ready = self.poller.poll(0)
+            if ready:
+                ev = ready[0][1]
+                if ev & flags:
+                    return
+                if ev & (getattr(select, "POLLERR", 8)|getattr(select, "POLLHUP", 16)|getattr(select, "POLLNVAL", 32)):
+                    raise OSError("HTTP socket fermée")
+            time.sleep_ms(5)
+        raise OSError(110)
+
+    def recv(self, size):
+        import select
+        from restore import would_block
+        while True:
+            self.wait(select.POLLIN)
+            try:
+                data = self.raw.recv(size)
+                if data is not None:
+                    return data
+            except OSError as error:
+                if not would_block(error):
+                    raise
+
+    def write(self, data):
+        import select
+        from restore import would_block
+        pos = 0
+        view = memoryview(data)
+        while pos < len(view):
+            self.wait(select.POLLOUT)
+            try:
+                n = self.raw.send(view[pos:])
+            except OSError as error:
+                if would_block(error):
+                    continue
+                raise
+            if n is None:
+                continue
+            if n <= 0:
+                raise OSError("HTTP socket fermée")
+            pos += n
+            self.sent += n
+        return pos
+
+
 class Dashboard:
     def __init__(self, port, key, storage, version=""):
         self.journal = None
@@ -21,6 +81,7 @@ class Dashboard:
         self.login_at = 0
         self.sync_pending = False
         self.health = None
+        self.bounded = True
         self.ota = ota.Manager(version) if version else None
         self.storage = storage
         self.server = socket.socket()
@@ -38,9 +99,13 @@ class Dashboard:
         started = self.now() if health is not None else 0
         if health is not None:
             health.http_begin()
+        stream = client
         try:
-            client.settimeout(0.35)
-            self.handle(client, raw, mqtt, cache)
+            if getattr(self, "bounded", False):
+                stream = HttpSocket(client, self.now, self.elapsed)
+            else:
+                client.settimeout(0.35)
+            self.handle(stream, raw, mqtt, cache)
         except (OSError, ValueError, TypeError, KeyError, IndexError, MemoryError) as error:
             if health is not None:
                 health.http_fault(error)
@@ -48,7 +113,9 @@ class Dashboard:
                 import gc
                 gc.collect()
             try:
-                self.reply(client, "400 Bad Request", b"{}")
+                # Ne jamais ajouter une seconde réponse après un début d'envoi.
+                if not isinstance(stream, HttpSocket) or not stream.sent:
+                    self.reply(stream, "400 Bad Request", b"{}")
             except (OSError, MemoryError):
                 pass
         finally:
@@ -72,7 +139,7 @@ class Dashboard:
         health = getattr(self, "health", None)
         if health is not None:
             health.http_last_status = int(status[:3])
-        self.write(client, ("HTTP/1.0 "+status+"\r\nCache-Control: no-store\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\n\r\n").encode())
+        self.write(client, ("HTTP/1.0 "+status+"\r\nCache-Control: no-store\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: "+str(len(body))+"\r\nConnection: close\r\n\r\n").encode())
         self.write(client, body)
 
     @staticmethod
@@ -135,7 +202,7 @@ class Dashboard:
             with open("index.html", "rb") as page:
                 if health is not None:
                     health.http_last_status = 200
-                self.write(client, b"HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\n\r\n")
+                self.write(client, ("HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Length: "+str(os.stat("index.html")[6])+"\r\nConnection: close\r\n\r\n").encode())
                 while True:
                     block = page.read(1024)
                     if not block:

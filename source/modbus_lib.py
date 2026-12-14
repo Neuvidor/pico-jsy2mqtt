@@ -3,7 +3,7 @@ import time
 import ustruct
 
 class ModbusJSY:
-    def __init__(self, uart, debug=False):
+    def __init__(self, uart, debug=False, remember=False):
         self.uart = uart
         self.debug = debug
         self.baudrates = [9600, 2400, 4800, 19200, 28800, 38400, 57600, 76800, 115200]
@@ -13,6 +13,36 @@ class ModbusJSY:
         self.cursor = 0
         self.failures = 0
         self.last_error = None
+        self.remember = remember
+        self.hint = None
+        self.good = 0
+        if remember:
+            try:
+                import json
+                with open("jsy-link.json") as f:
+                    row = json.loads(f.read(80))
+                if (type(row) is list and len(row) == 2 and
+                        type(row[0]) is int and row[0] in self.baudrates and
+                        type(row[1]) is int and row[1] in self.addresses):
+                    self.hint = tuple(row)
+                    self.unit_id = row[1]
+                    self.uart.init(baudrate=row[0])
+                    self.baudrate = row[0]
+            except (OSError, ValueError, TypeError):
+                self.unit_id = self.baudrate = None
+
+    def remember_link(self, baud, addr):
+        self.good = min(2, self.good+1)
+        if not self.remember or self.good < 2 or self.hint == (baud, addr):
+            return
+        try:
+            import json
+            import ota_boot
+            ota_boot.atomic("jsy-link.json", json.dumps([baud,addr]).encode())
+            self.hint = (baud, addr)
+        except (OSError, ValueError, MemoryError):
+            # Ne jamais interrompre l'acquisition pour un cache de détection.
+            self.remember = False
 
     def crc16(self, data):
         crc = 0xFFFF
@@ -97,6 +127,7 @@ class ModbusJSY:
             self.unit_id = None
             response = None
         if response is None:
+            self.good = 0
             if self.debug:
                 print("JSY", baud, addr, self.last_error)
             if not scanning:
@@ -105,9 +136,11 @@ class ModbusJSY:
                     self.unit_id = None
                     self.baudrate = None
                     self.cursor = 0
+                    self.failures = 0
             return None
         self.unit_id = addr
         self.failures = 0
+        self.remember_link(baud, addr)
         if scanning and self.debug:
             print("JSY détecté", baud, "ID", addr)
         return self.parse_data(response)

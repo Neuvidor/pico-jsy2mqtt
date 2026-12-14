@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(time,"ticks_ms",side_eff
         web.server.accept.return_value=(client,None)
         web.poll({},True,{})
         body=json.loads(client.write.call_args_list[-1].args[0])
-        assert body["version"]=="1.6.5" and "stages" in body
+        assert body["version"]=="1.6.6" and "stages" in body
         assert h.http_requests==1 and h.http_last_status==200 and h.http_route=="diagnostics"
         client.recv.return_value=b""
         web.poll({},True,{})

@@ -12,6 +12,190 @@ def encode_length(n):
     return bytes(result)
 
 
+# Le port ESP32 1.27 utilise fcntl(O_NONBLOCK) pour connect/read/write.
+# Le transport est borné par ticks_ms, indépendamment de umqtt.simple.
+def ipv4(host):
+    parts = host.split(".")
+    if len(parts) != 4 or any(not p or not p.isdigit() or len(p) > 3 or int(p) > 255 for p in parts):
+        raise ValueError("MQTT_BROKER: adresse IPv4 requise (DNS bloquant exclu)")
+    return ".".join(str(int(p)) for p in parts)
+
+
+def would_block(error):
+    import errno
+    code = error.args[0] if error.args else None
+    return code in (getattr(errno, "EAGAIN", 11), getattr(errno, "EWOULDBLOCK", 11),
+                    getattr(errno, "EINPROGRESS", 115), getattr(errno, "EALREADY", 114))
+
+
+class CoopSocket:
+    """Socket non bloquante, attente coopérative et délai absolu par opération."""
+    def __init__(self, raw, service, timeout=1):
+        import select
+        self.raw, self.service = raw, service
+        self.poller = select.poll()
+        self.timeout_ms = int(timeout*1000)
+        self.raw.setblocking(False)
+        self.poller.register(raw, 0)
+        self.closed = False
+
+    def settimeout(self, seconds):
+        self.timeout_ms = max(1, min(3000, int(seconds*1000)))
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            try:
+                self.poller.unregister(self.raw)
+            except (OSError, KeyError):
+                pass
+            finally:
+                self.raw.close()
+
+    def _service(self, start, budget):
+        if time.ticks_diff(time.ticks_ms(), start) >= budget:
+            raise OSError(110)
+        self.service()
+        if time.ticks_diff(time.ticks_ms(), start) >= budget:
+            raise OSError(110)
+
+    def _wait(self, flags, start, budget):
+        import select
+        self.poller.modify(self.raw, flags)
+        while True:
+            self._service(start, budget)
+            ready = self.poller.poll(0)
+            if ready:
+                ev = ready[0][1]
+                if ev & (getattr(select, "POLLERR", 8)|getattr(select, "POLLHUP", 16)|getattr(select, "POLLNVAL", 32)):
+                    raise OSError("Socket interrompue")
+                if ev & flags:
+                    return
+            time.sleep_ms(5)
+
+    def connect(self, address, budget=3000):
+        import select
+        start = time.ticks_ms()
+        self._service(start, budget)
+        try:
+            self.raw.connect(address)
+        except OSError as error:
+            if not would_block(error):
+                raise
+            self._wait(select.POLLOUT, start, budget)
+        # Sur ESP32 getsockopt n'est pas exposé. L'écriture CONNECT puis
+        # CONNACK valide réellement la session, pas le seul signal POLLOUT.
+
+    def write(self, data):
+        import select
+        start = time.ticks_ms()
+        view = memoryview(data)
+        pos = 0
+        while pos < len(view):
+            self._wait(select.POLLOUT, start, self.timeout_ms)
+            try:
+                n = self.raw.send(view[pos:])
+            except OSError as error:
+                if would_block(error):
+                    continue
+                raise
+            if n is None:
+                continue
+            if n <= 0:
+                raise OSError("Socket fermée en écriture")
+            pos += n
+        return pos
+
+    def read(self, size):
+        import select
+        start = time.ticks_ms()
+        out = bytearray()
+        while len(out) < size:
+            self._wait(select.POLLIN, start, self.timeout_ms)
+            try:
+                part = self.raw.recv(size-len(out))
+            except OSError as error:
+                if would_block(error):
+                    continue
+                raise
+            if part is None:
+                continue
+            if not part:
+                raise OSError("Socket fermée en lecture")
+            out.extend(part)
+        return bytes(out)
+
+
+def mqtt_string(value):
+    return struct.pack(">H", len(value)) + value
+
+
+class CooperativeMQTT:
+    """MQTT 3.1.1 minimal: CONNECT, QoS0, ping; QoS1 via confirmed()."""
+    def __init__(self, client_id, host, port, user, password, keepalive, service):
+        self.client_id, self.host, self.port = client_id, host, port
+        self.user, self.password, self.keepalive = user, password, keepalive
+        self.service = service
+        self.sock = None
+        self.pid = 0
+        self.will = None
+
+    def set_last_will(self, topic, payload, retain=True):
+        self.will = (topic, payload, retain)
+
+    def connect(self, clean_session=True, timeout=3):
+        import socket
+        host = ipv4(self.host)
+        if self.sock is not None:
+            self.sock.close()
+        raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            self.sock = CoopSocket(raw, self.service, timeout)
+        except Exception:
+            raw.close()
+            raise
+        start = time.ticks_ms()
+        try:
+            self.sock.connect((host, self.port), min(3000, int(timeout*1000)))
+            flags = 2 if clean_session else 0
+            payload = mqtt_string(self.client_id)
+            if self.will is not None:
+                topic, message, retain = self.will
+                flags |= 4 | (32 if retain else 0)
+                payload += mqtt_string(topic) + mqtt_string(message)
+            if self.user is not None:
+                flags |= 128
+                payload += mqtt_string(self.user)
+                if self.password is not None:
+                    flags |= 64
+                    payload += mqtt_string(self.password)
+            body = b"\0\x04MQTT\x04" + bytes((flags,)) + struct.pack(">H", self.keepalive) + payload
+            # Un seul budget de connexion, comprenant CONNECT et CONNACK.
+            budget = min(3000, int(timeout*1000))
+            remaining = budget-time.ticks_diff(time.ticks_ms(), start)
+            if remaining <= 0:
+                raise OSError(110)
+            self.sock.timeout_ms = remaining
+            self.sock.write(b"\x10"+encode_length(len(body))+body)
+            remaining = budget-time.ticks_diff(time.ticks_ms(), start)
+            if remaining <= 0:
+                raise OSError(110)
+            self.sock.timeout_ms = remaining
+            if self.sock.read(4) != b"\x20\x02\0\0":
+                raise OSError("CONNACK refusé ou invalide")
+            self.sock.settimeout(0.75)
+        except Exception:
+            self.sock.close()
+            raise
+
+    def publish(self, topic, payload, retain=False):
+        body = mqtt_string(topic) + payload
+        self.sock.write(bytes((0x31 if retain else 0x30,))+encode_length(len(body))+body)
+
+    def ping(self):
+        self.sock.write(b"\xc0\0")
+
+
 def read_exact(sock, size):
     part = sock.read(size)
     if not part or len(part) != size:
@@ -229,7 +413,7 @@ class Recovery:
                 import select
                 self.reader.connect(clean_session=True, timeout=3)
                 poller = select.poll()
-                poller.register(self.reader.sock, select.POLLIN)
+                poller.register(self.reader.sock.raw if isinstance(self.reader.sock, CoopSocket) else self.reader.sock, select.POLLIN)
                 self.scan = scan_counts(self.reader.sock, self.prefix, self.journal, self.version, poller, self.partial)
             result = next(self.scan)
             if result is None:

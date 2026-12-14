@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.6.5 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.6.6 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -85,6 +85,14 @@ Installer les filtres près de l'ESP32, utiliser une paire torsadée par contact
 Ces variantes sont des propositions calculées, non qualifiées sur le matériel réel. La durée minimale des impulsions et les caractéristiques exactes des condensateurs doivent être vérifiées. Aucune modification du firmware nécessaire pour les trois variantes passives.
 
 Ancien montage 10 kΩ / 1 kΩ / 4,7 µF, conservé pour référence : [PDF](docs/cablage/Antirebond-GIOANOLA.pdf) · [PNG](docs/cablage/Antirebond-GIOANOLA.png). Ces dessins ne représentent pas les nouvelles variantes.
+
+## V1.6.6 · Réseau coopératif et correction GPIO
+
+Correctif prioritaire suite aux traces matérielles du 14/12/2026 : watchdog confirmé et interruption de la connexion MQTT secondaire dans umqtt/simple.py. En production, les deux sessions MQTT 3.1.1 utilisent maintenant un transport TCP non bloquant (socket.setblocking(False), poll(0), gestion des écritures/lectures partielles). CONNECT + CONNACK bornés à 3 s, délai de publication/PUBACK 750 ms, lecture de restauration 350 ms, budget réseau cumulé 8 s. Pendant les attentes, le service local fait avancer le PCNT/journal NVS, l'acquisition JSY et le HTTP (contrôle toutes les 75 ms lorsque possible). Pas de thread ni d'alimentation du watchdog pendant une attente réseau. Un lot interrompu est rejoué après reconnexion avec les caches réinitialisés; les index gardent QoS1 et leurs révisions. Une modification de configuration pendant un lot force une resynchronisation. Wi-Fi et MQTT réessayés avec temporisation progressive jusqu'à 30 s; aucune attente Wi-Fi de 10 s ni sommeil MQTT de 10 s en production. Pour exclure une résolution DNS bloquante, MQTT_BROKER doit être une adresse IPv4 numérique (installation actuelle compatible); aucun identifiant modifié.
+
+HTTP : délai total de 2 s par connexion, sockets non bloquantes, reprise des écritures partielles, Content-Length explicite, pas de deuxième réponse après un envoi partiel. Le service reste coopératif : l'acquisition Modbus, la NVS, les traitements HTTP et les opérations OTA ne sont pas préemptibles; les délais réseau ne sont pas une garantie de latence temps réel. Mémorisation de baudrate et ID JSY dans jsy-link.json après deux réponses CRC valides consécutives; en cas de trois échecs, reprise du scan. Pas de nouvelle configuration requise.
+
+Correction de compatibilité physique ESP32 MicroPython 1.27 : Pin.irq ne reçoit plus hard=False (callbacks soft natifs ESP32). NVS, RTC, contrôle 250 ms, format J6, topics MQTT, lanceur OTA et watchdog 60 s inchangés. Le chemin historique synchrone est conservé comme adaptateur de tests pour comparer le protocole précédent; le chemin coopératif est activé au démarrage réel. L'endurance et la latence sur la carte restent à mesurer.
 
 ## V1.6.5 · Instrumentation de fiabilité
 

@@ -19,7 +19,7 @@ run = app["supervise"]
 clock = Mock()
 clock.ticks_ms.return_value = 0
 clock.ticks_diff.return_value = 0
-run.__globals__.update(time=clock, DEBUG=False)
+run.__globals__.update(time=clock, DEBUG=False, MQTTClient=mqtt.MQTTClient)
 
 class Done(Exception):
     pass
@@ -45,7 +45,7 @@ wlan = scenario([sample, sample, Done()], [first, second],
                 [True, False, False, True, True, True])
 wlan.connect.assert_called_once()
 for connection in (first, second):
-    connection.publish.assert_any_call(b"JSY-MK-194G/system/version", b"1.6.5", retain=True)
+    connection.publish.assert_any_call(b"JSY-MK-194G/system/version", b"1.6.6", retain=True)
     connection.publish.assert_any_call(b"JSY-MK-194G/system/git_blob", app["MAIN_BLOB"].encode(), retain=True)
 first.sock.close.assert_called_once()
 assert first.publish.call_count == second.publish.call_count == 19

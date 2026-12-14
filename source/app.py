@@ -2,11 +2,10 @@
 from machine import UART, Pin, reset, Timer
 import network
 import time
-from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
-PROJECT_VERSION = "1.6.5"
+PROJECT_VERSION = "1.6.6"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 DEBUG_MQTT = globals().get("DEBUG_MQTT", False)
@@ -258,21 +257,30 @@ def close_client(client):
             pass
 
 
-def mqtt_client(suffix=""):
-    return MQTTClient(
-        (MQTT_CLIENT_NAME + suffix).encode(), MQTT_BROKER, port=MQTT_PORT,
-        user=MQTT_USER.encode() if MQTT_USER else None,
-        password=MQTT_PASSWORD.encode() if MQTT_USER else None,
-        keepalive=2 * MQTT_PING_S,
-    )
+def mqtt_client(suffix="", service=None):
+    if service is None:
+        # Adaptateur historique pour les tests du protocole hors carte.
+        factory = globals().get("MQTTClient")
+        if factory is None:
+            from umqtt.simple import MQTTClient as factory
+        return factory(
+            (MQTT_CLIENT_NAME + suffix).encode(), MQTT_BROKER, port=MQTT_PORT,
+            user=MQTT_USER.encode() if MQTT_USER else None,
+            password=MQTT_PASSWORD.encode() if MQTT_USER else None,
+            keepalive=2 * MQTT_PING_S)
+    from restore import CooperativeMQTT
+    return CooperativeMQTT((MQTT_CLIENT_NAME + suffix).encode(), MQTT_BROKER, MQTT_PORT,
+                           MQTT_USER.encode() if MQTT_USER else None,
+                           MQTT_PASSWORD.encode() if MQTT_USER else None,
+                           2 * MQTT_PING_S, service)
 
 
-def connect_mqtt():
-    client = mqtt_client()
+def connect_mqtt(service=None):
+    client = mqtt_client(service=service)
     try:
         client.set_last_will(mqtt_topic("status"), b"offline", retain=True)
-        client.connect(timeout=MQTT_TIMEOUT_S)
-        client.sock.settimeout(MQTT_TIMEOUT_S)
+        client.connect(timeout=3 if service is not None else MQTT_TIMEOUT_S)
+        client.sock.settimeout(0.75 if service is not None else MQTT_TIMEOUT_S)
     except Exception:
         close_client(client)
         raise
@@ -503,7 +511,91 @@ class Health:
             pass
 
 
-def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
+class LocalService:
+    """Service des fonctions locales entre les opérations réseau.
+
+    Aucun appel MQTT ici, aucun thread, aucun feed watchdog depuis le callback.
+    Le PCNT reste matériel; la NVS conserve sa cadence V1.6.5.
+    """
+    def __init__(self, wlan, modbus, counters, web, journal, health, cache):
+        self.wlan, self.modbus, self.counters = wlan, modbus, counters
+        self.web, self.journal, self.health, self.cache = web, journal, health, cache
+        self.raw = {}
+        self.read_at = self.web_at = self.wifi_at = None
+        self.retry_ms = 1000
+        self.connected = False
+        self.mqtt = False
+        self.suspended = False
+        self.budget_at = None
+        self.rows = self.meter_rows = None
+
+    def begin(self):
+        self.budget_at = time.ticks_ms()
+        self.rows = self.web.rows if self.web else None
+        self.meter_rows = self.web.meter_rows if self.web else None
+
+    def wifi(self):
+        # wlan.connect déclenche l'association; jamais de boucle sleep(1 s).
+        if self.wlan.isconnected():
+            self.retry_ms = 1000
+            self.wifi_at = None
+            if not self.connected:
+                print("Wi-Fi connecté", self.wlan.ifconfig())
+            self.connected = True
+            return True
+        self.connected = False
+        now = time.ticks_ms()
+        if self.wifi_at is None or time.ticks_diff(now, self.wifi_at) >= self.retry_ms:
+            self.wifi_at = now
+            self.retry_ms = min(30000, self.retry_ms*2)
+            try:
+                if self.wlan.status() != network.STAT_CONNECTING:
+                    self.wlan.connect(WIFI_SSID, WIFI_PASSWORD)
+            except OSError as error:
+                print("Wi-Fi :", error)
+        return False
+
+    def tick(self, force=False):
+        now = time.ticks_ms()
+        prev = self.health.stage if self.health else None
+        try:
+            if self.journal is not None:
+                if self.health:
+                    self.health.step("nvs")
+                self.journal.flash_tick(now)
+            if self.read_at is None or time.ticks_diff(now, self.read_at) >= READ_INTERVAL:
+                if self.health:
+                    self.health.step("modbus")
+                self.read_at = now
+                self.raw = self.modbus.read_data() or {}
+            if self.web and not self.suspended and self.connected and (force or self.web_at is None or time.ticks_diff(now, self.web_at) >= 75):
+                if self.health:
+                    self.health.step("http")
+                self.web_at = now
+                view = self.raw.copy()
+                snapshot_counters(view, self.counters, self.journal, local=True)
+                self.web.poll(view, self.mqtt, self.cache)
+        finally:
+            if self.health and prev is not None:
+                self.health.step(prev)
+
+    def __call__(self):
+        # Le budget cumulé d'une séquence réseau empêche 50 délais successifs.
+        # Chaque socket a également son propre délai absolu.
+        if self.budget_at is not None and time.ticks_diff(time.ticks_ms(), self.budget_at) >= 8000:
+            raise OSError("Budget réseau cumulé dépassé")
+        if not self.wlan.isconnected():
+            self.connected = False
+            raise OSError("Wi-Fi interrompu")
+        if not self.suspended:
+            self.tick()
+            # Un changement de configuration pendant un envoi invalide le lot.
+            # Fermer la session et refaire le lot avec les nouvelles lignes.
+            if self.web and (self.rows is not self.web.rows or self.meter_rows is not self.web.meter_rows):
+                raise OSError("Configuration modifiée pendant la publication")
+
+
+def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, cooperative=False):
     import channels
     import meters
     import ota_boot
@@ -520,6 +612,9 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
     metadata_cache = {}
     local = journal is not None and getattr(journal, "local_enabled", False) is True
     recovery = None
+    service = LocalService(wlan, modbus, counters, web, journal, health, last_values) if cooperative else None
+    retry_at = None
+    retry_ms = 1000
     while True:
         if health:
             health.progress()
@@ -531,7 +626,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
             journal.flash_tick(time.ticks_ms())
         if health:
             health.step("wifi")
-        if not wlan.isconnected():
+        if not (service.wifi() if service else wlan.isconnected()):
             if recovery is not None:
                 recovery.close()
                 recovery = None
@@ -541,23 +636,40 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
             client = None
             if journal is not None:
                 journal.absent = 0
+            if service:
+                service.mqtt = False
+                service.tick()
+                time.sleep_ms(25)
+                continue
             if not ensure_wifi(wlan):
                 if counters:
                     print("Wi-Fi indisponible, index conservés")
                     continue
                 print("Wi-Fi indisponible, redémarrage")
                 return reset()
-        if client is None:
+        if service:
+            service.begin()
+            service.mqtt = client is not None
+            service.tick(force=True)
+            service.begin()
+        if client is None and (not service or retry_at is None or time.ticks_diff(time.ticks_ms(), retry_at) >= retry_ms):
             if health:
                 health.step("mqtt_connect")
             print("Connexion MQTT", failures + 1)
             try:
-                client = connect_mqtt()
+                client = connect_mqtt(service)
             except Exception as error:
                 if health:
                     health.mqtt_fault(error)
                 print("Connexion MQTT impossible", error)
+                if service:
+                    retry_at = time.ticks_ms()
+                    retry_ms = min(30000, retry_ms*2)
             if client is not None:
+                if service:
+                    service.mqtt = True
+                    retry_at = None
+                    retry_ms = 1000
                 if health:
                     health.connections += 1
                 if journal is not None:
@@ -595,22 +707,22 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                         from restore import Recovery
                         # La socket secondaire est lue par étapes, entre deux
                         # acquisitions. Pas de thread ni d'attente de tous les retained.
-                        recovery = Recovery(mqtt_client("-restore"), MQTT_TOPIC_BASE, journal, PROJECT_VERSION)
+                        recovery = Recovery(mqtt_client("-restore", service), MQTT_TOPIC_BASE, journal, PROJECT_VERSION)
                         if recovery.step():
                             recovery = None
                             last_attempt = time.ticks_ms()
                     else:
                         from restore import recover
-                        recover(mqtt_client("-restore"), MQTT_TOPIC_BASE, journal, PROJECT_VERSION)
+                        recover(mqtt_client("-restore", service), MQTT_TOPIC_BASE, journal, PROJECT_VERSION)
             if local:
                 if health:
                     health.step("nvs")
                 journal.flash_tick(time.ticks_ms())
             if health:
                 health.step("modbus")
-            data = modbus.read_data() or {}
+            data = service.raw.copy() if service else (modbus.read_data() or {})
             valid = bool(data)
-            if web and local:
+            if web and local and not service:
                 if health:
                     health.step("http")
                 view = data.copy()
@@ -621,7 +733,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                     health.step("nvs")
                 journal.flash_tick(time.ticks_ms())
             snapshot_counters(data, counters, journal)
-            if web and not local:
+            if web and not local and not service:
                 if health:
                     health.step("http")
                 web.poll(data, True, last_values)
@@ -727,7 +839,14 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                             check_ping(client)
                         if health:
                             health.step("ota_install")
-                        manager.perform(flush)
+                        if service:
+                            service.suspended = True
+                            service.begin()
+                        try:
+                            manager.perform(flush)
+                        finally:
+                            if service:
+                                service.suspended = False
             except OSError as error:
                 if health:
                     health.mqtt_fault(error)
@@ -742,8 +861,16 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                 print("Session MQTT interrompue", error)
                 close_client(client)
                 client = None
+                if service:
+                    service.mqtt = False
+                    retry_at = time.ticks_ms()
 
         if client is None:
+            if service:
+                service.mqtt = False
+                service.tick()
+                time.sleep_ms(25)
+                continue
             if not wlan.isconnected():
                 continue
             failures += 1
@@ -782,7 +909,14 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
             if health:
                 health.step("sleep")
             elapsed = time.ticks_diff(time.ticks_ms(), started)
-            time.sleep_ms(max(0, READ_INTERVAL - elapsed))
+            if service:
+                # Ne pas dormir 350 ms d'affilée: servir les requêtes locales.
+                while elapsed < READ_INTERVAL:
+                    service.tick()
+                    time.sleep_ms(min(25, READ_INTERVAL-elapsed))
+                    elapsed = time.ticks_diff(time.ticks_ms(), started)
+            else:
+                time.sleep_ms(max(0, READ_INTERVAL - elapsed))
 
 
 def main():
@@ -826,7 +960,7 @@ def run_device(health):
     wlan.active(True)
     uart = UART(UART_ID, baudrate=9600, bits=8, parity=None, stop=1,
                 tx=Pin(TX_PIN), rx=Pin(RX_PIN), timeout=100, timeout_char=15)
-    modbus = ModbusJSY(uart, DEBUG)
+    modbus = ModbusJSY(uart, DEBUG, remember=True)
     web = None
     if WEB_PORT:
         from dashboard import Dashboard
@@ -836,7 +970,7 @@ def run_device(health):
             web.health = health
         except OSError as error:
             print("Serveur Web indisponible", error)
-    supervise(wlan, modbus, counters, web, journal, health)
+    supervise(wlan, modbus, counters, web, journal, health, cooperative=globals().get("COOPERATIVE_NETWORK", True))
 
 
 if __name__ == "__main__":

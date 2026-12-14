@@ -257,7 +257,7 @@ class Journal:
         self.seq, self.start, pending, self.mask, self.previous_checked, self.token = last
         self.saved = tuple(x+y for x,y in zip(self.start,pending))
         self.skip = set()
-        self.notes = ["Attente MQTT"]*4
+        self.notes = ["Base non rapprochée"]*4
         self.fault = False
         self.checked = 0
         self.operations = [None]*4
@@ -543,7 +543,7 @@ class Journal:
             c.base += restored
         for c in counters:
             trigger = Pin.IRQ_FALLING if c.edge == "falling" else Pin.IRQ_RISING
-            c.pin.irq(trigger=trigger, handler=self.checkpoint, hard=False)
+            c.pin.irq(trigger=trigger, handler=self.checkpoint)
         # Rattrapage si le filtre PCNT a validé le front après le callback.
         self.timer = Timer(0)
         self.timer.init(period=NVS_CHECK_MS, mode=Timer.PERIODIC, callback=self.checkpoint)

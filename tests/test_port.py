@@ -85,7 +85,9 @@ with patch("select.poll", return_value=poller), patch("index_store.FlashBackup",
         patch("time.ticks_diff", side_effect=lambda a,b: a-b, create=True):
     runpy.run_path("source/boot.py")
     try:
-        runpy.run_path("source/app.py", run_name="__main__")
+        app = runpy.run_path("source/app.py")
+        app["main"].__globals__.update(MQTTClient=mqtt.MQTTClient, COOPERATIVE_NETWORK=False)
+        app["main"]()
     except StopTest:
         pass
 
@@ -107,7 +109,7 @@ import hashlib
 with open("source/app.py", "rb") as source:
     main_bytes = source.read()
 expected = hashlib.sha1(b"blob %d\0" % len(main_bytes) + main_bytes).hexdigest()[:12]
-assert messages[:2] == [(b"JSY-MK-194G/system/version", b"1.6.5"),
+assert messages[:2] == [(b"JSY-MK-194G/system/version", b"1.6.6"),
                         (b"JSY-MK-194G/system/git_blob", expected.encode())]
 assert all(call.kwargs.get("retain") for call in client.publish.call_args_list)
 messages = [item for item in messages[2:] if not item[0].endswith(b"/status")]

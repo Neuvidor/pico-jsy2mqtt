@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as tmp:
     try: j.initialize_missing(1,0)
     except ValueError: pass
     else: raise AssertionError("Zéro non vérifié")
-    m=ota.Manager("1.6.5")
+    m=ota.Manager("1.6.6")
     m.handle({"op":"restart"},True,j,rows)
     assert m.action=="restart"
     rows[1]["enabled"]=True
@@ -56,7 +56,7 @@ run=app["supervise"]
 clock=Mock()
 clock.ticks_ms.return_value=0
 clock.ticks_diff.side_effect=lambda a,b:a-b
-run.__globals__.update(time=clock,DEBUG=False)
+run.__globals__.update(time=clock,DEBUG=False, MQTTClient=mqtt.MQTTClient)
 health=app["Health"](Mock(),5)
 health.progress()
 clock.ticks_ms.return_value=3000
@@ -127,7 +127,7 @@ with tempfile.TemporaryDirectory() as tmp:
         health.fatal(MemoryError("SECRET"))
         import json
         with open("last-error.json") as f: record=json.load(f)
-        assert record=={"version":"1.6.5","stage":"mqtt_publish","error":"MemoryError"}
+        assert record=={"version":"1.6.6","stage":"mqtt_publish","error":"MemoryError"}
         assert app["Health"](None,5).previous==record
     finally:
         os.chdir(cwd)

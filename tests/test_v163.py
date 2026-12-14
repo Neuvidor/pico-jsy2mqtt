@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(time,"ticks_diff",lambda
     poller=Mock()
     poller.poll.return_value=[]
     with patch("select.poll",return_value=poller):
-        recovery=restore.Recovery(client,"JSY-MK-194G",j,"1.6.5")
+        recovery=restore.Recovery(client,"JSY-MK-194G",j,"1.6.6")
         assert not recovery.step() and client.sock.read.call_count==0
         poller.poll.return_value=[(1,1)]
         for n in range(20):
@@ -133,7 +133,7 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(time,"ticks_diff",lambda
     j=local(Memory(),os.path.join(tmp,"partial"))
     client=reader(ACK+frame(1,210)+revision(1,211))
     with patch("select.poll",return_value=poller):
-        recovery=restore.Recovery(client,"JSY-MK-194G",j,"1.6.5")
+        recovery=restore.Recovery(client,"JSY-MK-194G",j,"1.6.6")
         for _ in range(20):
             if recovery.step(): break
         else: raise AssertionError("Lecture non terminée")
@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(time,"ticks_diff",lambda
     # Un raw_count isolé ne permet pas de déduire une absence de revision.
     j=local(Memory(),os.path.join(tmp,"isolated"))
     with patch("select.poll",return_value=poller):
-        recovery=restore.Recovery(reader(ACK+frame(1,212)),"JSY-MK-194G",j,"1.6.5")
+        recovery=restore.Recovery(reader(ACK+frame(1,212)),"JSY-MK-194G",j,"1.6.6")
         for _ in range(20):
             if recovery.step(): break
         else: raise AssertionError("Lecture non terminée")
