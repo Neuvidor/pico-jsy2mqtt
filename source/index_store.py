@@ -236,10 +236,19 @@ class Journal:
             return False
         try:
             record = latest_record(self.backend.read())
-            if record is None:
-                if self.mask or any(self.saved):
+            if record is None and (self.mask or any(self.saved)):
+                # Migration P0/P1 ou ancien masque: même si aucun front
+                # nouveau n'est arrivé, matérialiser un J6 avant la Flash.
+                self.busy = True
+                try:
+                    self.save(tuple(c.count() for c in self.counters), self.mask,
+                              force=True, checked=self.checked)
+                finally:
+                    self.busy = False
+                record = latest_record(self.backend.read())
+                if record is None:
                     raise OSError("Journal local absent")
-            else:
+            if record is not None:
                 if decode(record)[0] != self.seq:
                     raise OSError("Séquence locale incohérente")
                 if self.flash.write(record):
