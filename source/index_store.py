@@ -1,4 +1,4 @@
-"""Journal RTC/FRAM par impulsion, sauvegarde Flash locale alternée."""
+"""Journal RTC/FRAM par impulsion, sauvegarde NVS locale alternée."""
 import struct
 import os
 
@@ -10,6 +10,8 @@ EMPTY = bytes(SLOT * 3)
 FLASH_INTERVAL_MS = 300000
 FLASH_RETRY_MS = 5000
 FLASH_PREFIX = "pulse-index"
+NVS_NAMESPACE = "jsy-pulse"
+NVS_CHECK_MS = 250
 
 
 class RTCStorage:
@@ -95,19 +97,27 @@ def latest_record(image):
 
 
 class FlashBackup:
-    """Deux fichiers alternés. Une écriture interrompue garde l'autre copie."""
+    """Deux fichiers alternés: migration V1.6.3 et repli explicite."""
+    per_pulse = False
+    mode = "flash"
+
     def __init__(self, prefix=FLASH_PREFIX):
         self.prefix = prefix
+        self.load()
+
+    def load(self):
         self.record = None
         self.slot = None
         self.damaged = False
         for i in range(2):
             try:
-                with open(self.path(i), "rb") as stream:
-                    record = stream.read(SLOT+1)
+                record = self._read_slot(i)
             except OSError as error:
-                if error.args[0] != 2:
+                if not self.missing(error):
                     self.damaged = True
+                continue
+            except ValueError:
+                self.damaged = True
                 continue
             entry = decode(record)
             if entry is None:
@@ -119,15 +129,22 @@ class FlashBackup:
     def path(self, slot):
         return self.prefix + "-%d.bin" % slot
 
+    @staticmethod
+    def missing(error):
+        return bool(error.args and error.args[0] == 2)
+
+    def _read_slot(self, slot):
+        with open(self.path(slot), "rb") as stream:
+            return stream.read(SLOT+1)
+
     def _write_slot(self, slot, record):
         with open(self.path(slot), "wb") as stream:
             if stream.write(record) != len(record):
                 raise OSError("Écriture Flash incomplète")
         if hasattr(os, "sync"):
             os.sync()
-        with open(self.path(slot), "rb") as stream:
-            if stream.read(SLOT+1) != record:
-                raise OSError("Sauvegarde Flash non confirmée")
+        if self._read_slot(slot) != record:
+            raise OSError("Sauvegarde Flash non confirmée")
         self.record, self.slot = record, slot
 
     def write(self, record, mirror=False):
@@ -142,14 +159,58 @@ class FlashBackup:
             # aussi l'ancienne copie qui pourrait contenir un delta déjà publié.
             other = 1-self.slot
             try:
-                with open(self.path(other), "rb") as stream:
-                    old = stream.read(SLOT+1)
-            except OSError:
+                old = self._read_slot(other)
+            except (OSError, ValueError):
                 old = None
             if old != record:
                 self._write_slot(other, record)
                 writes += 1
         return writes
+
+
+class NVSBackup(FlashBackup):
+    """Deux clés indépendantes dans NVS; commit et relecture obligatoires."""
+    per_pulse = True
+    mode = "nvs"
+
+    def __init__(self, nvs=None, legacy=None):
+        if nvs is None:
+            from esp32 import NVS
+            nvs = NVS(NVS_NAMESPACE)
+        self.nvs = nvs
+        self.legacy = legacy
+        self.load()
+
+    @staticmethod
+    def missing(error):
+        # MicroPython peut remonter ENOENT ou le code ESP-IDF NVS_NOT_FOUND.
+        return bool(error.args and error.args[0] in (2, 0x1102, "ESP_ERR_NVS_NOT_FOUND"))
+
+    def _read_slot(self, slot):
+        buf = bytearray(SLOT)
+        n = self.nvs.get_blob("idx%d" % slot, buf)
+        if n != SLOT:
+            raise ValueError("Taille NVS invalide")
+        return bytes(buf)
+
+    def _write_slot(self, slot, record):
+        self.nvs.set_blob("idx%d" % slot, record)
+        self.nvs.commit()
+        if self._read_slot(slot) != record:
+            raise OSError("Sauvegarde NVS non confirmée")
+        self.record, self.slot = record, slot
+
+    def write(self, record, mirror=False):
+        writes = super().write(record, mirror)
+        # Compatibilité rollback: les fichiers V1.6.3 ne doivent pas garder
+        # un delta antérieur au rapprochement publié sur MQTT.
+        if mirror and self.legacy is not None:
+            self.legacy.write(record, mirror=True)
+        return writes
+
+    def compatibility(self, record):
+        if self.legacy is not None and record is not None:
+            self.legacy.write(record, mirror=True)
 
 
 def marker_exists():
@@ -213,6 +274,8 @@ class Journal:
         self.flash_at = None
         self.flash_attempt = None
         self.flash_writes = 0
+        self.persist_busy = False
+        self.storage_warning = ""
         self.local_source = "local"
 
     @property
@@ -232,34 +295,47 @@ class Journal:
             self.flash_pending = bool(self.mask and flash.record is None)
         return self
 
-    def flash_tick(self, now, force=False):
+    def flash_tick(self, now, force=False, compatibility=False):
         if self.flash is None:
             return True
         import time
-        due = self.flash_at is None or time.ticks_diff(now, self.flash_at) >= FLASH_INTERVAL_MS
+        if self.busy or self.persist_busy:
+            return False
+        immediate = self.flash.per_pulse
+        record = self.flash.record
+        dirty = (record is None and (self.seq != 0 or self.mask or any(self.saved))) or (record is not None and decode(record)[0] != self.seq)
+        due = dirty if immediate else self.flash_at is None or time.ticks_diff(now, self.flash_at) >= FLASH_INTERVAL_MS
         if not (force or self.flash_pending or due):
             return True
-        if self.flash_error and self.flash_attempt is not None and time.ticks_diff(now, self.flash_attempt) < FLASH_RETRY_MS:
+        retry = NVS_CHECK_MS if immediate else FLASH_RETRY_MS
+        if self.flash_error and self.flash_attempt is not None and time.ticks_diff(now, self.flash_attempt) < retry:
             return False
         self.flash_attempt = now
-        if self.busy:
+        self.persist_busy = True
+        try:
+            # La boucle et les callbacks soft partagent le même verrou.
+            # Pendant commit, le PCNT matériel reste indépendant.
+            self.checkpoint()
+            if self.fault:
+                self.flash_error = "Journal local non confirmé"
+                return False
+            self.busy = True
+            return self._persist(now, compatibility)
+        except (OSError, ValueError, MemoryError) as error:
+            self.flash_error = type(error).__name__
             return False
-        # Appel exclusivement depuis la boucle principale, jamais depuis une IRQ.
-        self.checkpoint()
-        if self.fault:
-            self.flash_error = "Journal local non confirmé"
-            return False
+        finally:
+            self.busy = False
+            self.persist_busy = False
+
+    def _persist(self, now, compatibility):
         try:
             record = latest_record(self.backend.read())
             if record is None and (self.mask or any(self.saved)):
                 # Migration P0/P1 ou ancien masque: même si aucun front
                 # nouveau n'est arrivé, matérialiser un J6 avant la Flash.
-                self.busy = True
-                try:
-                    self.save(tuple(c.count() for c in self.counters), self.mask,
-                              force=True, checked=self.checked)
-                finally:
-                    self.busy = False
+                self.save(tuple(c.count() for c in self.counters), self.mask,
+                          force=True, checked=self.checked)
                 record = latest_record(self.backend.read())
                 if record is None:
                     raise OSError("Journal local absent")
@@ -267,6 +343,8 @@ class Journal:
                 if decode(record)[0] != self.seq:
                     raise OSError("Séquence locale incohérente")
                 self.flash_writes += self.flash.write(record, mirror=self.flash_pending)
+                if compatibility and self.flash.per_pulse:
+                    self.flash.compatibility(record)
             self.flash_at = now
             self.flash_error = ""
             self.flash_pending = False
@@ -337,7 +415,12 @@ class Journal:
                     local_source=self.local_source,
                     flash_valid=self.flash is not None and self.flash.record is not None,
                     flash_pending=self.flash_pending, flash_error=self.flash_error,
-                    flash_writes=self.flash_writes, flash_interval_s=FLASH_INTERVAL_MS//1000)
+                    flash_writes=self.flash_writes,
+                    flash_interval_s=0.25 if self.flash is not None and self.flash.per_pulse else FLASH_INTERVAL_MS//1000,
+                    nonvolatile_mode=self.flash.mode if self.flash is not None else "fram" if self.local_enabled else "none",
+                    nonvolatile_seq=decode(self.flash.record)[0] if self.flash is not None and self.flash.record is not None else self.seq if self.flash is None and self.local_enabled else None,
+                    nonvolatile_pending=bool(self.flash_pending or (self.flash is not None and (self.flash.record is None and (self.mask or any(self.saved)) or self.flash.record is not None and decode(self.flash.record)[0] != self.seq))),
+                    storage_warning=self.storage_warning)
 
     def revision(self, i, count):
         # La même valeur est rejouée avec le même numéro après perte du PUBACK.
@@ -426,11 +509,17 @@ class Journal:
         self.busy = True
         try:
             self.save(tuple(c.count() for c in self.counters), self.mask, checked=self.checked)
-        except OSError as error:
+        except (OSError, MemoryError) as error:
             self.fault = True
-            print("Sauvegarde des index à réessayer", error)
+            print("Sauvegarde des index à réessayer", type(error).__name__)
         finally:
             self.busy = False
+        # ESP32: callbacks Pin/Timer soft, jamais de commit en IRQ dure.
+        # Si plusieurs fronts arrivent pendant un commit, le PCNT les conserve
+        # et le timer 250 ms rattrape le dernier index au prochain passage.
+        if event is not None and self.flash is not None and self.flash.per_pulse:
+            import time
+            self.flash_tick(time.ticks_ms())
 
     def attach(self, counters):
         from machine import Pin, Timer
@@ -441,39 +530,64 @@ class Journal:
             c.base += restored
         for c in counters:
             trigger = Pin.IRQ_FALLING if c.edge == "falling" else Pin.IRQ_RISING
-            c.pin.irq(trigger=trigger, handler=self.checkpoint)
+            c.pin.irq(trigger=trigger, handler=self.checkpoint, hard=False)
         # Rattrapage si le filtre PCNT a validé le front après le callback.
         self.timer = Timer(0)
-        self.timer.init(period=250, mode=Timer.PERIODIC, callback=self.checkpoint)
+        self.timer.init(period=NVS_CHECK_MS, mode=Timer.PERIODIC, callback=self.checkpoint)
         self.checkpoint()
 
-def local_rtc(backend, flash=None):
+
+def local_rtc(backend, flash=None, legacy=None):
     if flash is None:
         flash = FlashBackup()
     rtc = latest_record(backend.read())
     record = flash.record
     source = "rtc"
+    origin = flash.mode
+    if legacy is not None and legacy.record is not None and (record is None or newer_seq(decode(legacy.record)[0], decode(record)[0])):
+        record = legacy.record
+        origin = "flash"
     if record is not None and (rtc is None or newer_seq(decode(record)[0], decode(rtc)[0])):
         # Même format J6 et même séquence: choisir un instantané complet,
         # ne jamais additionner les deux journaux.
         backend.write_slot(0, record)
         if backend.read()[:SLOT] != record:
             raise OSError("Restauration Flash vers RTC non confirmée")
-        source = "flash"
-    journal = Journal(backend)
-    return journal.enable_local(flash, source)
+        source = origin
+    journal = Journal(backend).enable_local(flash, source)
+    if legacy is not None and legacy.damaged:
+        journal.protected = True
+    return journal
+
+
+def nvs_rtc(backend, legacy=None, nvs=None):
+    if legacy is None:
+        legacy = FlashBackup()
+    try:
+        backup = NVSBackup(nvs, legacy)
+    except (ImportError, AttributeError, OSError, ValueError, MemoryError) as error:
+        # Pas d'effacement automatique de partition ni de réinitialisation.
+        journal = local_rtc(backend, legacy)
+        journal.storage_warning = "NVS indisponible : repli Flash 5 min (" + type(error).__name__ + ")"
+        journal.protected = True
+        return journal
+    journal = local_rtc(backend, backup, legacy)
+    if backup.damaged:
+        journal.storage_warning = "Une copie NVS invalide ou inaccessible"
+        journal.protected = True
+    return journal
 
 
 def startup_journal(kind, address):
     if kind == "rtc":
-        return local_rtc(storage(kind, address))
+        return nvs_rtc(storage(kind, address))
     if kind != "fram":
         raise ValueError("Support inconnu")
     try:
         fram = Journal(storage("fram", address))
     except OSError:
         print("FRAM inaccessible, utilisation de la RTC")
-        return local_rtc(storage("rtc", address))
+        return nvs_rtc(storage("rtc", address))
     rtc = Journal(storage("rtc", address))
     # Les index absolus sont monotones. Deux deltas ne doivent pas être sommés.
     if rtc.mask or any(rtc.saved):

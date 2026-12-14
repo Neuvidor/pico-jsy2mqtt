@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as tmp:
     try: j.initialize_missing(1,0)
     except ValueError: pass
     else: raise AssertionError("Zéro non vérifié")
-    m=ota.Manager("1.6.3")
+    m=ota.Manager("1.6.4")
     m.handle({"op":"restart"},True,j,rows)
     assert m.action=="restart"
     rows[1]["enabled"]=True
@@ -127,7 +127,7 @@ with tempfile.TemporaryDirectory() as tmp:
         health.fatal(MemoryError("SECRET"))
         import json
         with open("last-error.json") as f: record=json.load(f)
-        assert record=={"version":"1.6.3","stage":"mqtt_publish","error":"MemoryError"}
+        assert record=={"version":"1.6.4","stage":"mqtt_publish","error":"MemoryError"}
         assert app["Health"](None,5).previous==record
     finally:
         os.chdir(cwd)

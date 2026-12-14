@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.6.3 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.6.4 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -85,6 +85,14 @@ Installer les filtres près de l'ESP32, utiliser une paire torsadée par contact
 Ces variantes sont des propositions calculées, non qualifiées sur le matériel réel. La durée minimale des impulsions et les caractéristiques exactes des condensateurs doivent être vérifiées. Aucune modification du firmware nécessaire pour les trois variantes passives.
 
 Ancien montage 10 kΩ / 1 kΩ / 4,7 µF, conservé pour référence : [PDF](docs/cablage/Antirebond-GIOANOLA.pdf) · [PNG](docs/cablage/Antirebond-GIOANOLA.png). Ces dessins ne représentent pas les nouvelles variantes.
+
+## V1.6.4 · Sauvegarde NVS à chaque changement
+
+Sur ESP32 avec stockage RTC, la mémoire Flash non volatile est maintenant utilisée via esp32.NVS (namespace jsy-pulse, clés idx0/idx1), deux blobs J6 alternés de 90 octets avec CRC16, commit explicite et relecture. Le callback soft GPIO déclenche la sauvegarde dès qu'un index change; le Timer 0 contrôle les quatre PCNT toutes les 250 ms et rattrape les fronts en attente. Un appel de secours dans la boucle principale assure également le rattrapage. Aucun commit si la séquence locale n'a pas changé, sauf première sauvegarde ou double copie lors du rapprochement. Les écritures ne sont pas exécutées en IRQ dure. Un verrou exclut les écritures concurrentes et préserve le PCNT matériel. Plusieurs impulsions rapprochées peuvent être regroupées dans un seul instantané; 250 ms est une cadence de contrôle, pas une garantie de latence maximale en cas de blocage/GC/commit. Une coupure avant commit peut toujours perdre les derniers fronts. Ne pas effacer NVS au flashage du firmware.
+
+Migration: choisir l'enregistrement valide le plus récent par séquence entre RTC, NVS et les fichiers V1.6.3, jamais les additionner. Les fichiers sont conservés et mis à jour en double avant publication d'une base rapprochée et avant OTA pour faciliter le retour arrière vers V1.6.3. Les écritures courantes passent uniquement par NVS. Un rollback après une coupure pendant l'essai OTA peut néanmoins ne pas reprendre toutes les impulsions de la version d'essai si MQTT/RTC est absent; arrêter les écoulements pendant les mises à jour. FRAM si installée reste prioritaire et sauvegarde par impulsion. Si NVS ne peut être ouverte, le comptage reste opérationnel et la sauvegarde fichier 5 min est utilisée en mode dégradé explicitement signalé (aucun effacement ni zéro automatique). Si un commit NVS échoue, nouvelle tentative au prochain contrôle, sans effacer l'autre copie; l'index Web reste disponible. La publication d'un rapprochement reste interdite jusqu'à sa sauvegarde durable.
+
+Diagnostics /state.journal: nonvolatile_mode (nvs/flash/fram), nonvolatile_seq, nonvolatile_pending, flash_writes (écritures logiques confirmées depuis boot), flash_error, storage_warning. La NVS répartit l'usure mais le nombre d'effacements physiques dépend de la taille de partition, du nombre de blobs et du débit cumulé des quatre entrées. Pas de garantie de durée de vie ni de zéro perte sur coupure franche. Aucune modification du firmware, du câblage, de config.py ni des topics MQTT.
 
 ## V1.6.3 · Index locaux autonomes
 

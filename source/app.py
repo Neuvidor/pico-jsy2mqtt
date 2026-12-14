@@ -6,7 +6,7 @@ from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
-PROJECT_VERSION = "1.6.3"
+PROJECT_VERSION = "1.6.4"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 DEBUG_MQTT = globals().get("DEBUG_MQTT", False)
@@ -538,7 +538,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                     else:
                         def flush():
                             journal.checkpoint()
-                            if local and not journal.flash_tick(time.ticks_ms(), force=True):
+                            if local and not journal.flash_tick(time.ticks_ms(), force=True, compatibility=True):
                                 raise OSError("Sauvegarde Flash non confirmée")
                             if journal.fault or journal.busy:
                                 raise OSError("Journal non confirmé")
@@ -627,6 +627,7 @@ def run_device(health):
     journal = startup_journal(INDEX_STORAGE, FRAM_ADDRESS)
     counters = build_inputs(PULSE_INPUTS, (TX_PIN, RX_PIN, LED_PIN, 21, 22))
     journal.attach(counters)
+    journal.flash_tick(time.ticks_ms(), force=True)
     if journal.protected:
         try:
             journal.protect()

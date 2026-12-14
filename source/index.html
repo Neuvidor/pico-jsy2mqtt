@@ -157,7 +157,7 @@ nav button.active{color:#49e3c2;background:#153143}nav button:disabled{opacity:.
 <button type="button" id="initIndex" hidden>Initialiser l’index connu</button>
 <p id="meterWarning" hidden>Le coefficient ou l’unité recalcule tout l’index. Risque de discontinuité dans Home Assistant.</p>
 <label id="meterConfirm" hidden><input name="confirm" type="checkbox"> J’accepte le recalcul.</label>
-<p id="disableWarning" hidden>Le comptage continue localement. Les sauvegardes MQTT seront effacées après sauvegarde locale. Sans FRAM, les impulsions non encore enregistrées en Flash peuvent être perdues lors d’une coupure.</p>
+<p id="disableWarning" hidden>Le comptage continue localement. Les sauvegardes MQTT seront effacées après sauvegarde locale. Les impulsions non encore confirmées en mémoire non volatile peuvent être perdues lors d’une coupure.</p>
 <p id="meterErr" role="alert"></p><div class="line"><button type="button" id="meterCancel">Fermer</button><button id="meterSave">Enregistrer</button></div></form></dialog>
 <script>
 const $=id=>document.getElementById(id);
@@ -181,7 +181,7 @@ function render(s){
  $('version').textContent='· v'+s.version;$('link').textContent='● En ligne';$('link').style.color='#42e6bc';
  $('updated').textContent='Reçu à '+new Date().toLocaleTimeString('fr-FR');
  const d=s.data,status=$('status');status.className='status';status.replaceChildren();
- for(const [label,value,ok] of [['Wi-Fi','Connecté',true],['MQTT',s.mqtt?'Connecté':'Absent',s.mqtt],['Modbus',d.frequency==null?'Absent':'Actif',d.frequency!=null],['Index',s.storage==='rtc'?'RTC + Flash':s.storage.toUpperCase(),!s.journal?.flash_error]]){const b=add(status,'div','');add(b,'span',label);add(b,'b',value,ok?'':'warn')}
+ for(const [label,value,ok] of [['Wi-Fi','Connecté',true],['MQTT',s.mqtt?'Connecté':'Absent',s.mqtt],['Modbus',d.frequency==null?'Absent':'Actif',d.frequency!=null],['Index',s.storage==='rtc'?(s.journal?.nonvolatile_mode==='nvs'?'RTC + NVS':'RTC + Flash'):s.storage.toUpperCase(),!s.journal?.flash_error&&!s.journal?.storage_warning]]){const b=add(status,'div','');add(b,'span',label);add(b,'b',value,ok?'':'warn')}
  $('freq').textContent=fmt(d.frequency,2)+' Hz';
  if(view==='home'){
   const cards=$('cards');cards.replaceChildren();

@@ -41,7 +41,9 @@ hardware = [Mock() for i in range(4)]
 for counter in hardware:
     counter.value.return_value = 0
 pcnt.side_effect = hardware
-modules = {"esp32": Mock(PCNT=pcnt), "machine": machine, "network": wifi, "umqtt.simple": mqtt,
+from test_nvs import FakeNVS
+nvs = FakeNVS()
+modules = {"esp32": Mock(PCNT=pcnt, NVS=Mock(return_value=nvs)), "machine": machine, "network": wifi, "umqtt.simple": mqtt,
            "ustruct": struct}
 
 class StopTest(Exception):
@@ -105,7 +107,7 @@ import hashlib
 with open("source/app.py", "rb") as source:
     main_bytes = source.read()
 expected = hashlib.sha1(b"blob %d\0" % len(main_bytes) + main_bytes).hexdigest()[:12]
-assert messages[:2] == [(b"JSY-MK-194G/system/version", b"1.6.3"),
+assert messages[:2] == [(b"JSY-MK-194G/system/version", b"1.6.4"),
                         (b"JSY-MK-194G/system/git_blob", expected.encode())]
 assert all(call.kwargs.get("retain") for call in client.publish.call_args_list)
 messages = [item for item in messages[2:] if not item[0].endswith(b"/status")]
