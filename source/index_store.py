@@ -275,6 +275,8 @@ class Journal:
         self.flash_attempt = None
         self.flash_writes = 0
         self.persist_busy = False
+        self.persist_calls = self.persist_errors = 0
+        self.persist_last_ms = self.persist_max_ms = 0
         self.storage_warning = ""
         self.local_source = "local"
 
@@ -312,6 +314,9 @@ class Journal:
             return False
         self.flash_attempt = now
         self.persist_busy = True
+        self.persist_calls = min(0xffffffff, self.persist_calls+1)
+        start = time.ticks_ms() if hasattr(time, "ticks_ms") else int(time.monotonic()*1000)
+        ok = False
         try:
             # La boucle et les callbacks soft partagent le même verrou.
             # Pendant commit, le PCNT matériel reste indépendant.
@@ -320,11 +325,17 @@ class Journal:
                 self.flash_error = "Journal local non confirmé"
                 return False
             self.busy = True
-            return self._persist(now, compatibility)
+            ok = self._persist(now, compatibility)
+            return ok
         except (OSError, ValueError, MemoryError) as error:
             self.flash_error = type(error).__name__
             return False
         finally:
+            end = time.ticks_ms() if hasattr(time, "ticks_ms") else int(time.monotonic()*1000)
+            self.persist_last_ms = max(0, time.ticks_diff(end, start))
+            self.persist_max_ms = max(self.persist_max_ms, self.persist_last_ms)
+            if not ok:
+                self.persist_errors = min(0xffffffff, self.persist_errors+1)
             self.busy = False
             self.persist_busy = False
 
@@ -420,7 +431,9 @@ class Journal:
                     nonvolatile_mode=self.flash.mode if self.flash is not None else "fram" if self.local_enabled else "none",
                     nonvolatile_seq=decode(self.flash.record)[0] if self.flash is not None and self.flash.record is not None else self.seq if self.flash is None and self.local_enabled else None,
                     nonvolatile_pending=bool(self.flash_pending or (self.flash is not None and (self.flash.record is None and (self.mask or any(self.saved)) or self.flash.record is not None and decode(self.flash.record)[0] != self.seq))),
-                    storage_warning=self.storage_warning)
+                    storage_warning=self.storage_warning,
+                    persist_calls=self.persist_calls, persist_errors=self.persist_errors,
+                    persist_last_ms=self.persist_last_ms, persist_max_ms=self.persist_max_ms)
 
     def revision(self, i, count):
         # La même valeur est rejouée avec le même numéro après perte du PUBACK.

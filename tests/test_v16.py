@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp:
     legacy[1].update(enabled=False,color="#abcdef")
     with open(channels.LEGACY_PATH,"w") as f:
         json.dump(legacy,f)
-    web = Dashboard(0, "secret", "rtc", "1.6.4")
+    web = Dashboard(0, "secret", "rtc", "1.6.5")
     try:
         assert web.rows[0]["name"]=="PAC" and web.rows[0]["allow_negative"]
         assert "positive" not in web.rows[0] and web.rows[1]["color"]=="#abcdef"
@@ -124,7 +124,7 @@ try: run(wlan,bus,counters,web,journal)
 except Done: pass
 def payloads(suffix):
     return [c.args[1] for c in client.publish.call_args_list if c.args[0]==("JSY-MK-194G/"+suffix).encode()]
-assert payloads("system/version")==[b"1.6.4"]*3
+assert payloads("system/version")==[b"1.6.5"]*3
 assert payloads("system/status")==[b"online"]*3
 assert payloads("electricity/1/power")==[b"50"]*3
 assert payloads("electricity/2/power")==[b"60",b"60",b""]

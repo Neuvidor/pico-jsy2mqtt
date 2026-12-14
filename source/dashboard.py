@@ -34,10 +34,16 @@ class Dashboard:
             client, _ = self.server.accept()
         except OSError:
             return
+        health = getattr(self, "health", None)
+        started = self.now() if health is not None else 0
+        if health is not None:
+            health.http_begin()
         try:
             client.settimeout(0.35)
             self.handle(client, raw, mqtt, cache)
         except (OSError, ValueError, TypeError, KeyError, IndexError, MemoryError) as error:
+            if health is not None:
+                health.http_fault(error)
             if isinstance(error, MemoryError):
                 import gc
                 gc.collect()
@@ -50,10 +56,24 @@ class Dashboard:
                 client.close()
             except OSError:
                 pass
+            if health is not None:
+                health.http_end(max(0, self.elapsed(self.now(), started)))
+
+    def write(self, client, data):
+        result = client.write(data)
+        # Mesurer les écritures partielles sans modifier le protocole à ce stade.
+        if type(result) is int and result != len(data):
+            health = getattr(self, "health", None)
+            if health is not None:
+                health.http_write_errors = min(0xffffffff, health.http_write_errors+1)
+        return result
 
     def reply(self, client, status, body):
-        client.write(("HTTP/1.0 "+status+"\r\nCache-Control: no-store\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\n\r\n").encode())
-        client.write(body)
+        health = getattr(self, "health", None)
+        if health is not None:
+            health.http_last_status = int(status[:3])
+        self.write(client, ("HTTP/1.0 "+status+"\r\nCache-Control: no-store\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\n\r\n").encode())
+        self.write(client, body)
 
     @staticmethod
     def now():
@@ -91,6 +111,9 @@ class Dashboard:
         for _ in range(8):
             part = client.recv(512)
             if not part:
+                health = getattr(self, "health", None)
+                if health is not None:
+                    health.http_empty = min(0xffffffff, health.http_empty+1)
                 return
             packet += part
             if b"\r\n\r\n" in packet:
@@ -98,19 +121,34 @@ class Dashboard:
         head, body = packet.split(b"\r\n\r\n", 1)
         lines = head.split(b"\r\n")
         method, path, _ = lines[0].split()
+        health = getattr(self, "health", None)
+        if health is not None:
+            # Pas de chemin arbitraire, mot de passe ou jeton dans le diagnostic.
+            health.http_route = {b"/": "page", b"/state": "state", b"/diagnostics": "diagnostics",
+                                 b"/login": "login", b"/logout": "logout", b"/channels": "channels",
+                                 b"/meters": "meters", b"/ota": "ota", b"/initialize": "initialize"}.get(path, "other")
         headers = {}
         for line in lines[1:]:
             name, value = line.split(b":", 1)
             headers[name.lower()] = value.strip()
         if method == b"GET" and path == b"/":
             with open("index.html", "rb") as page:
-                client.write(b"HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\n\r\n")
+                if health is not None:
+                    health.http_last_status = 200
+                self.write(client, b"HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\n\r\n")
                 while True:
                     block = page.read(1024)
                     if not block:
                         break
-                    client.write(block)
+                    self.write(client, block)
             return
+        if method == b"GET" and path == b"/diagnostics":
+            if health is None:
+                return self.reply(client, "503 Service Unavailable", b"{}")
+            result = health.details()
+            if self.journal:
+                result["journal"] = self.journal.diagnostics()
+            return self.reply(client, "200 OK", json.dumps(result).encode())
         if method == b"GET" and path == b"/state":
             result = dict(rows=self.rows, data=channels.apply(raw, self.rows),
                           mqtt=mqtt, storage=self.storage, version=self.version,

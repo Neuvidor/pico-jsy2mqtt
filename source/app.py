@@ -6,10 +6,11 @@ from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
-PROJECT_VERSION = "1.6.4"
+PROJECT_VERSION = "1.6.5"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 DEBUG_MQTT = globals().get("DEBUG_MQTT", False)
+DEBUG_STAGE = globals().get("DEBUG_STAGE", False)
 
 
 def git_blob(path):
@@ -298,48 +299,195 @@ def snapshot_counters(data, counters, journal, local=False):
 
 
 class Health:
-    """Supervision RAM; aucun feed depuis les IRQ."""
+    """Chronométrage borné; aucun historique croissant ni feed depuis les IRQ."""
+    STAGES = ("startup", "loop", "wifi", "nvs", "mqtt_connect", "mqtt_version",
+              "restore", "modbus", "http", "filter", "mqtt_publish", "mqtt_ping",
+              "mqtt_cleanup", "mqtt_values", "mqtt_metadata", "mqtt_status",
+              "ota_validate", "ota_install", "mqtt_close", "sleep", "gc",
+              "mqtt_offline_http", "diagnostic_save", "other")
+    SLOW_MS = 1000
+    SLOW_SAVE_MS = 300000
     def __init__(self, watchdog=None, cause=None):
+        from array import array
         self.wdt = watchdog
         self.cause = cause
         self.stage = "startup"
         self.last = time.ticks_ms()
+        self.stage_at = self.last
         self.uptime = self.max_loop = self.cycles = self.connections = 0
         self.free = self.min_free = None
         self.gc_at = self.last
+        self.gc_free = self.gc_min = self.gc_alloc = None
+        self.gc_max = self.gc_last = self.gc_count = 0
         self.error = ""
+        self.error_stage = ""
+        self.error_errno = None
+        self.mqtt_errors = 0
+        self.http_requests = self.http_errors = self.http_empty = 0
+        self.http_route = ""
+        self.http_last_error = ""
+        self.http_errno = None
+        self.http_last_status = 0
+        self.http_write_errors = 0
+        self.http_last = self.http_max = 0
+        self.slow_stage = ""
+        self.slow_ms = 0
+        self.slow_count = 0
+        self.slow_dirty = False
+        self.slow_saved_at = None
+        # Quatre nombres 32 bits par phase, espace constant (~384 octets utiles).
+        n = len(self.STAGES)
+        self.stage_count = array("I", [0]*n)
+        self.stage_last = array("I", [0]*n)
+        self.stage_max = array("I", [0]*n)
+        self.stage_slow = array("I", [0]*n)
+        self.previous = self.read_trace("last-error.json")
+        self.previous_slow = self.read_trace("last-slow.json")
+
+    @staticmethod
+    def read_trace(path):
         try:
-            with open("last-error.json") as f:
-                import json
-                self.previous = json.load(f)
-        except (OSError, ValueError):
-            self.previous = None
+            import json
+            with open(path) as f:
+                # Ne pas charger un fichier de diagnostic arbitrairement gros.
+                record = json.loads(f.read(513))
+            if isinstance(record, dict):
+                return record
+        except (OSError, ValueError, MemoryError):
+            pass
+        return None
+
+    @staticmethod
+    def errno(error):
+        args = getattr(error, "args", ())
+        return args[0] if args and type(args[0]) is int else None
+
+    def _finish(self, now):
+        elapsed = max(0, time.ticks_diff(now, self.stage_at))
+        try:
+            i = self.STAGES.index(self.stage)
+        except ValueError:
+            i = len(self.STAGES)-1
+        self.stage_count[i] = min(0xffffffff, self.stage_count[i]+1)
+        self.stage_last[i] = elapsed
+        if elapsed > self.stage_max[i]:
+            self.stage_max[i] = elapsed
+        # Le sommeil volontaire et le démarrage ne sont pas des blocages.
+        if elapsed >= self.SLOW_MS and self.stage not in ("sleep", "startup", "loop", "diagnostic_save"):
+            self.stage_slow[i] = min(0xffffffff, self.stage_slow[i]+1)
+            self.slow_count = min(0xffffffff, self.slow_count+1)
+            self.slow_stage, self.slow_ms = self.stage, elapsed
+            self.slow_dirty = True
+        self.stage_at = now
 
     def step(self, stage):
+        now = time.ticks_ms()
+        self._finish(now)
         self.stage = stage
+        if DEBUG_STAGE:
+            # Option console USB uniquement; aucune écriture non volatile par étape.
+            print("DIAG enter", stage, now)
+
+    def mqtt_fault(self, error):
+        self.error = "MQTT " + type(error).__name__
+        self.error_stage = self.stage
+        self.error_errno = self.errno(error)
+        self.mqtt_errors = min(0xffffffff, self.mqtt_errors+1)
+
+    def http_begin(self):
+        self.http_requests = min(0xffffffff, self.http_requests+1)
+        self.http_route = "unknown"
+        self.http_last_status = 0
+
+    def http_fault(self, error):
+        self.http_errors = min(0xffffffff, self.http_errors+1)
+        self.http_last_error = type(error).__name__
+        self.http_errno = self.errno(error)
+
+    def http_end(self, elapsed):
+        self.http_last = elapsed
+        self.http_max = max(self.http_max, elapsed)
+
+    def sample(self):
+        import gc
+        if hasattr(gc, "mem_free"):
+            self.free = gc.mem_free()
+            self.min_free = self.free if self.min_free is None else min(self.min_free, self.free)
+
+    def collect(self):
+        import gc
+        self.step("gc")
+        gc.collect()
+        now = time.ticks_ms()
+        elapsed = max(0, time.ticks_diff(now, self.stage_at))
+        self.gc_last = elapsed
+        self.gc_max = max(self.gc_max, elapsed)
+        self.gc_count = min(0xffffffff, self.gc_count+1)
+        self.gc_at = now
+        self.sample()
+        self.gc_free = self.free
+        if self.gc_free is not None:
+            self.gc_min = self.gc_free if self.gc_min is None else min(self.gc_min, self.gc_free)
+        if hasattr(gc, "mem_alloc"):
+            self.gc_alloc = gc.mem_alloc()
+        self.step("loop")
 
     def progress(self):
-        import gc
         now = time.ticks_ms()
+        self._finish(now)
+        self.stage = "loop"
         elapsed = max(0, time.ticks_diff(now, self.last))
         self.uptime += elapsed
         self.max_loop = max(self.max_loop, elapsed)
         self.last = now
         self.cycles += 1
+        self.sample()
         if self.cycles == 1 or time.ticks_diff(now, self.gc_at) >= 30000:
-            gc.collect()
-            self.gc_at = now
-        if hasattr(gc, "mem_free"):
-            self.free = gc.mem_free()
-            self.min_free = self.free if self.min_free is None else min(self.min_free, self.free)
+            self.collect()
+        # Ne jamais ajouter une écriture Flash à chaque phase ou impulsion.
+        if self.slow_dirty and (self.slow_saved_at is None or time.ticks_diff(now, self.slow_saved_at) >= self.SLOW_SAVE_MS):
+            self.slow_saved_at = now
+            self.step("diagnostic_save")
+            try:
+                import json
+                import ota_boot
+                record = dict(version=PROJECT_VERSION, stage=self.slow_stage,
+                              ms=self.slow_ms, uptime_s=self.uptime//1000)
+                ota_boot.atomic("last-slow.json", json.dumps(record).encode())
+                self.slow_dirty = False
+            except (OSError, ValueError, MemoryError):
+                pass
+            finally:
+                self.step("loop")
         if self.wdt is not None:
             self.wdt.feed()
 
     def status(self):
+        # Format compact: le détail n'est généré que sur /diagnostics.
         return dict(uptime_s=self.uptime//1000, max_loop_ms=self.max_loop,
                     ram_free=self.free, ram_min=self.min_free, mqtt_connections=self.connections,
                     cycles=self.cycles, stage=self.stage, watchdog=self.wdt is not None,
-                    reset_cause=self.cause, last_error=self.error, previous_error=self.previous)
+                    reset_cause=self.cause, last_error=self.error, previous_error=self.previous,
+                    ram_after_gc=self.gc_free, gc_max_ms=self.gc_max,
+                    slow_stage=self.slow_stage, slow_ms=self.slow_ms,
+                    error_stage=self.error_stage, error_errno=self.error_errno,
+                    http_errors=self.http_errors)
+
+    def details(self):
+        return dict(version=PROJECT_VERSION, health=self.status(),
+                    stage_columns=("calls", "last_ms", "max_ms", "over_1s"),
+                    stages={name: [self.stage_count[i], self.stage_last[i],
+                                   self.stage_max[i], self.stage_slow[i]]
+                            for i, name in enumerate(self.STAGES) if self.stage_count[i]},
+                    gc=dict(count=self.gc_count, last_ms=self.gc_last, max_ms=self.gc_max,
+                            ram_after=self.gc_free, ram_after_min=self.gc_min, allocated=self.gc_alloc),
+                    mqtt=dict(errors=self.mqtt_errors, stage=self.error_stage, errno=self.error_errno),
+                    http=dict(requests=self.http_requests, errors=self.http_errors, empty=self.http_empty,
+                              write_errors=self.http_write_errors, route=self.http_route,
+                              last_status=self.http_last_status, error=self.http_last_error,
+                              errno=self.http_errno, last_ms=self.http_last, max_ms=self.http_max),
+                    last_slow=dict(stage=self.slow_stage, ms=self.slow_ms, count=self.slow_count),
+                    previous_slow=self.previous_slow)
 
     def fatal(self, error):
         self.error = type(error).__name__
@@ -375,10 +523,14 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
     while True:
         if health:
             health.progress()
-            health.step("wifi")
+            health.step("ota_validate")
         ota_boot.deadline()
         if local:
+            if health:
+                health.step("nvs")
             journal.flash_tick(time.ticks_ms())
+        if health:
+            health.step("wifi")
         if not wlan.isconnected():
             if recovery is not None:
                 recovery.close()
@@ -402,6 +554,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
             try:
                 client = connect_mqtt()
             except Exception as error:
+                if health:
+                    health.mqtt_fault(error)
                 print("Connexion MQTT impossible", error)
             if client is not None:
                 if health:
@@ -409,6 +563,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                 if journal is not None:
                     journal.absent = 0
                     journal.empty_since = None
+                if health:
+                    health.step("mqtt_version")
                 publish_version(client)
                 last_values.clear()
                 metadata_cache.clear()
@@ -447,6 +603,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                         from restore import recover
                         recover(mqtt_client("-restore"), MQTT_TOPIC_BASE, journal, PROJECT_VERSION)
             if local:
+                if health:
+                    health.step("nvs")
                 journal.flash_tick(time.ticks_ms())
             if health:
                 health.step("modbus")
@@ -459,6 +617,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                 snapshot_counters(view, counters, journal, local=True)
                 web.poll(view, True, last_values)
                 del view
+                if health:
+                    health.step("nvs")
                 journal.flash_tick(time.ticks_ms())
             snapshot_counters(data, counters, journal)
             if web and not local:
@@ -480,6 +640,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                 if web and getattr(web, "sync_pending", False):
                     last_values.clear()
                     metadata_cache.clear()
+                    if health:
+                        health.step("mqtt_version")
                     publish_version(client, strict=True)
                     js_online = None
                     pulse_status = None
@@ -488,10 +650,14 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                         last_attempt = None
                 refresh_network = announce
                 if time.ticks_diff(time.ticks_ms(), last_ping) >= MQTT_PING_S * 1000:
+                    if health:
+                        health.step("mqtt_ping")
                     check_ping(client)
                     last_ping = time.ticks_ms()
                     refresh_network = True
                     failures = 0
+                if health:
+                    health.step("mqtt_status")
                 misses = 0 if valid else min(3, misses + 1)
                 if not valid and (js_online is None or (js_online and misses == 3)):
                     retained(client, "modbus/status", b"offline")
@@ -502,10 +668,18 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                             del last_values[key]
                 if journal is not None and journal.protected and not journal.marked:
                     journal.protect()
+                if health:
+                    health.step("mqtt_cleanup")
                 clear_disabled_pulses(client, pulse_rows, metadata_cache, journal)
+                if health:
+                    health.step("mqtt_values")
                 publish_batch(client, data, active, last_values, journal)
+                if health:
+                    health.step("mqtt_metadata")
                 publish_metadata(client, wlan, active, pulse_rows,
                                  metadata_cache, refresh_network)
+                if health:
+                    health.step("mqtt_status")
                 if valid and not js_online:
                     retained(client, "modbus/status", b"online")
                     js_online = True
@@ -529,6 +703,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                 if web and getattr(web, "sync_pending", False):
                     web.sync_pending = False
                 failures = 0
+                if health:
+                    health.step("ota_validate")
                 ready = ready_for(True, journal, pulse_rows)
                 if ready:
                     ota_boot.healthy()
@@ -553,10 +729,11 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                             health.step("ota_install")
                         manager.perform(flush)
             except OSError as error:
+                if health:
+                    health.mqtt_fault(error)
+                    health.step("mqtt_close")
                 if manager is not None:
                     manager.abort_pending("MQTT interrompu : action OTA annulée")
-                if health:
-                    health.error = "MQTT OSError"
                 if journal is not None:
                     journal.absent = 0
                 if recovery is not None:
@@ -579,19 +756,31 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                 for _ in range(MQTT_RETRY_S * 2):
                     if health:
                         health.progress()
-                        health.step("mqtt_offline_http")
+                        health.step("ota_validate")
                     ota_boot.deadline()
                     if not wlan.isconnected():
                         break
+                    if health:
+                        health.step("modbus")
                     raw = modbus.read_data() or {}
                     if local:
+                        if health:
+                            health.step("nvs")
                         journal.flash_tick(time.ticks_ms())
                     snapshot_counters(raw, counters, journal, local=local)
+                    if health:
+                        health.step("http")
                     web.poll(raw, False, last_values)
+                    if health:
+                        health.step("sleep")
                     time.sleep_ms(500)
             else:
+                if health:
+                    health.step("sleep")
                 time.sleep(MQTT_RETRY_S)
         else:
+            if health:
+                health.step("sleep")
             elapsed = time.ticks_diff(time.ticks_ms(), started)
             time.sleep_ms(max(0, READ_INTERVAL - elapsed))
 

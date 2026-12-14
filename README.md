@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.6.4 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.6.5 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -85,6 +85,14 @@ Installer les filtres près de l'ESP32, utiliser une paire torsadée par contact
 Ces variantes sont des propositions calculées, non qualifiées sur le matériel réel. La durée minimale des impulsions et les caractéristiques exactes des condensateurs doivent être vérifiées. Aucune modification du firmware nécessaire pour les trois variantes passives.
 
 Ancien montage 10 kΩ / 1 kΩ / 4,7 µF, conservé pour référence : [PDF](docs/cablage/Antirebond-GIOANOLA.pdf) · [PNG](docs/cablage/Antirebond-GIOANOLA.png). Ces dessins ne représentent pas les nouvelles variantes.
+
+## V1.6.5 · Instrumentation de fiabilité
+
+Étape 1 du plan de fiabilisation : sans modification du protocole MQTT, du journal NVS, de la fréquence PCNT ni du watchdog 60 s. /state.health reste compact et expose RAM après GC, durée GC maximale, dernière phase lente, durée, étape et errno de la dernière erreur MQTT et nombre d'erreurs HTTP. GET /diagnostics (LAN, lecture seule) fournit des statistiques bornées par phase : appels, dernière durée, maximum, nombre de dépassements de 1 s (hors démarrage et sommeil volontaire). MQTT connect/version/restore/ping/nettoyage/mesures/métadonnées/statuts sont séparés; Modbus, HTTP, NVS, GC, OTA et Wi-Fi également. Le journal indique appels de persistance, échecs, dernière durée et maximum (y compris callbacks). Le serveur HTTP compte connexions traitées, erreurs, requêtes vides et écritures partielles; dernière route connue, statut, type d'erreur et errno, sans contenu utilisateur ni jeton.
+
+Statistiques RAM bornées (24 phases, 4 compteurs 32 bits par phase; aucun historique croissant). Un événement lent achevé est sauvegardé dans last-slow.json au plus toutes les 5 minutes, seulement si un événement a eu lieu; last-error.json conserve les erreurs fatales comme avant. Une coupure franche ou un watchdog pendant un appel bloqué ne permet pas de garantir l'identification de la dernière phase exacte : DEBUG_STAGE=True optionnel dans config.py trace chaque entrée de phase sur USB pour un diagnostic ciblé; désactivé par défaut. La fragmentation exacte du tas n'est pas mesurée : observer la RAM après GC et utiliser micropython.mem_info(1) en console en cas de suspicion, plutôt que d'allouer un gros bloc de test pendant le service. Les durées de phase sont des temps muraux, incluant les callbacks et préemptions; les compteurs d'une phase en cours sont consolidés au passage suivant. Les diagnostics ne prétendent pas résoudre les blocages réseau ni certifier la stabilité matérielle.
+
+Exemple PowerShell (lecture seule): `Invoke-RestMethod "http://192.168.1.228/diagnostics" | ConvertTo-Json -Depth 10`.
 
 ## V1.6.4 · Sauvegarde NVS à chaque changement
 
