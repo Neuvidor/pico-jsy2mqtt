@@ -92,7 +92,7 @@ Correctif prioritaire suite aux traces matérielles du 14/12/2026 : watchdog con
 
 HTTP : délai total de 2 s par connexion, sockets non bloquantes, reprise des écritures partielles, Content-Length explicite, pas de deuxième réponse après un envoi partiel. Le service reste coopératif : l'acquisition Modbus, la NVS, les traitements HTTP et les opérations OTA ne sont pas préemptibles; les délais réseau ne sont pas une garantie de latence temps réel. Mémorisation de baudrate et ID JSY dans jsy-link.json après deux réponses CRC valides consécutives; en cas de trois échecs, reprise du scan. Pas de nouvelle configuration requise.
 
-Correction de compatibilité physique ESP32 MicroPython 1.27 : Pin.irq ne reçoit plus hard=False (callbacks soft natifs ESP32). NVS, RTC, contrôle 250 ms, format J6, topics MQTT, lanceur OTA et watchdog 60 s inchangés. Le chemin historique synchrone est conservé comme adaptateur de tests pour comparer le protocole précédent; le chemin coopératif est activé au démarrage réel. L'endurance et la latence sur la carte restent à mesurer.
+Correction de compatibilité physique ESP32 MicroPython 1.27 : Pin.irq ne reçoit plus hard=False (callbacks soft natifs ESP32). NVS, RTC, contrôle 250 ms, format J6, topics MQTT, lanceur OTA et watchdog 60 s inchangés. Le chemin historique synchrone est conservé comme adaptateur de tests pour comparer le protocole précédent; le chemin coopératif est activé au démarrage réel. Les tests incluent le chemin coopératif complet simulé et un échange TCP local sous MicroPython Unix. L'endurance et la latence sur la carte restent à mesurer.
 
 ## V1.6.5 · Instrumentation de fiabilité
 
