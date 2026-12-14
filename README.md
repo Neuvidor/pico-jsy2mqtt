@@ -1,6 +1,22 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.6.9 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.6.10 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
+
+## V1.6.10 · Réseau et mémoire
+
+[Archive USB précompilée](dist/JSY-1.6.10-USB.zip) pour MicroPython ESP32 1.27.0 déjà configuré. Décompresser puis lancer depuis le dossier extrait en adaptant COM7 si nécessaire.
+
+```powershell
+py -m mpremote connect COM7 fs cp app.py channels.py dashboard.py index.html index_store.py meters.py modbus_lib.py ota.py pulses.py restore.py :/ + fs cp -r mpy1610 :/ + fs cp ota_boot.py main.py :/ + reset + repl
+```
+
+Utiliser l’USB pour installer le lanceur et le cache mpy1610. La mise à jour OTA des sources seules ne fournit ni les modules précompilés ni la page GZIP. Conserver config.py et les index. Contrôler BOOT import app mpy sur la console. Le fichier index.html.gz est vérifié au démarrage avec la page originale et les modules. Le navigateur reçoit 9 812 octets avec gzip ou 27 612 octets en HTML brut.
+
+Le service coopératif contrôle la mémoire environ toutes les 100 ms lorsqu’il tourne. Collecte après 5 s ou sous 20 Kio avec un minimum de 250 ms entre collectes anticipées. Ce seuil ne garantit pas un minimum de mémoire disponible. Une connexion HTTP vide est libérée après 1 s sans données. La tentative MQTT peut être reportée de 250 ms pendant un envoi HTTP. Les attentes MQTT continuent de servir les tâches locales.
+
+Dans /diagnostics, rssi_dbm est échantillonné toutes les 5 s si disponible. events conserve en RAM les huit derniers incidents, avec les colonnes event_columns. Le temps est relatif au démarrage. Aucun enregistrement supplémentaire dans la mémoire flash.
+
+Reconstruction avec python tools/build_mpy1610.py et mpy-cross 1.27.0 puis python tests/test_web1610.py. Essais sur ordinateur, validation physique à réaliser.
 
 ## V1.6.9 · Chargement de la page Web
 

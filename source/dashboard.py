@@ -132,7 +132,7 @@ class Dashboard:
         self.server = socket.socket()
         self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.server.bind(("0.0.0.0", port))
-        self.server.listen(2)
+        self.server.listen(4)
         self.server.setblocking(False)
 
     def close_stream(self, result="closed"):
@@ -178,6 +178,8 @@ class Dashboard:
                     reason = "request_timeout"
                     raise OSError(110)
                 if not s.receive():
+                    if not s.data and self.elapsed(start,s.start) >= 1000:
+                        self.close_stream("idle")
                     return
                 s.sending = True
                 self.handle(s, raw, mqtt, cache)
@@ -199,9 +201,11 @@ class Dashboard:
                 s.progress = self.now()
         except (OSError, ValueError, TypeError, KeyError, IndexError, MemoryError) as error:
             if isinstance(error,OSError) and would_block(error):
+                if not s.sending and not s.data and self.elapsed(start,s.start) >= 1000:
+                    self.close_stream("idle")
                 return
             if self.health:
-                self.health.http_fault(error)
+                self.health.http_fault(error, reason)
                 if s.sending:
                     self.health.http_write_errors += 1
             if not s.queue and not s.offset and s.page is None and isinstance(error, (ValueError,TypeError,KeyError,IndexError)):
@@ -287,11 +291,20 @@ class Dashboard:
         if method == b"GET" and path == b"/":
             if health is not None:
                 health.http_last_status = 200
+            filename = "index.html"
+            encoding = ""
+            cached = getattr(ota_boot, "GZIP_PAGE", None)
+            if cached:
+                for item in headers.get(b"accept-encoding", b"").lower().split(b","):
+                    if item.strip() == b"gzip":
+                        filename = cached
+                        encoding = "Content-Encoding: gzip\r\n"
+                        break
             if isinstance(client, HttpStream):
-                client.page = open("index.html", "rb")
-            self.write(client, ("HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Length: "+str(os.stat("index.html")[6])+"\r\nConnection: close\r\n\r\n").encode())
+                client.page = open(filename, "rb")
+            self.write(client, ("HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nVary: Accept-Encoding\r\n"+encoding+"Content-Length: "+str(os.stat(filename)[6])+"\r\nConnection: close\r\n\r\n").encode())
             if not isinstance(client, HttpStream):
-                with open("index.html", "rb") as page:
+                with open(filename, "rb") as page:
                     while True:
                         block = page.read(1024)
                         if not block:

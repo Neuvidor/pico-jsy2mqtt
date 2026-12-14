@@ -5,7 +5,7 @@ import time
 import gc
 from config import *
 
-PROJECT_VERSION = "1.6.9"
+PROJECT_VERSION = "1.6.10"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 DEBUG_MQTT = globals().get("DEBUG_MQTT", False)
@@ -342,6 +342,9 @@ class Health:
     SLOW_SAVE_MS = 300000
     def __init__(self, watchdog=None, cause=None):
         from array import array
+        self.events = []
+        self.rssi = None
+        self.gc_check = self.rssi_at = None
         self.wdt = watchdog
         self.cause = cause
         self.stage = "startup"
@@ -421,7 +424,29 @@ class Health:
             # Option console USB uniquement; aucune écriture non volatile par étape.
             print("DIAG enter", stage, now)
 
+    def event(self, stage, code):
+        try:
+            if len(self.events) >= 8:
+                self.events.pop(0)
+            ms = self.uptime + max(0, time.ticks_diff(time.ticks_ms(), self.last))
+            self.events.append((ms, stage, code, self.rssi, gc.mem_free()))
+        except (MemoryError, AttributeError):
+            pass
+
+    def maintain(self, now):
+        # Aussi pendant les attentes réseau. Ne jamais nourrir le watchdog ici.
+        if self.gc_check is not None and time.ticks_diff(now, self.gc_check) < 100:
+            return
+        self.gc_check = now
+        self.sample()
+        age = time.ticks_diff(now, self.gc_at)
+        if age >= 5000 or (age >= 250 and self.free is not None and self.free < 20480):
+            previous = self.stage
+            self.collect()
+            self.step(previous)
+
     def mqtt_fault(self, error):
+        self.event(self.stage, self.errno(error))
         self.error = "MQTT " + type(error).__name__
         self.error_stage = self.stage
         self.error_errno = self.errno(error)
@@ -432,7 +457,8 @@ class Health:
         self.http_route = "unknown"
         self.http_last_status = 0
 
-    def http_fault(self, error):
+    def http_fault(self, error, reason="http"):
+        self.event(reason, self.errno(error))
         self.http_errors = min(0xffffffff, self.http_errors+1)
         self.http_last_error = type(error).__name__
         self.http_errno = self.errno(error)
@@ -475,8 +501,10 @@ class Health:
         self.last = now
         self.cycles += 1
         self.sample()
-        if self.cycles == 1 or time.ticks_diff(now, self.gc_at) >= 30000:
+        if self.cycles == 1:
             self.collect()
+        else:
+            self.maintain(now)
         # Ne jamais ajouter une écriture Flash à chaque phase ou impulsion.
         if self.slow_dirty and (self.slow_saved_at is None or time.ticks_diff(now, self.slow_saved_at) >= self.SLOW_SAVE_MS):
             self.slow_saved_at = now
@@ -507,7 +535,9 @@ class Health:
                     http_errors=self.http_errors)
 
     def details(self):
-        return dict(version=PROJECT_VERSION, health=self.status(),
+        return dict(version=PROJECT_VERSION, health=self.status(), rssi_dbm=self.rssi,
+                    event_columns=("uptime_ms","stage","errno","rssi_dbm","free"),
+                    events=self.events,
                     stage_columns=("calls", "last_ms", "max_ms", "over_1s"),
                     stages={name: [self.stage_count[i], self.stage_last[i],
                                    self.stage_max[i], self.stage_slow[i]]
@@ -571,6 +601,8 @@ class LocalService:
                 print("Wi-Fi connecté", self.wlan.ifconfig())
             self.connected = True
             return True
+        if self.connected and self.health:
+            self.health.event("wifi_down", None)
         self.connected = False
         now = time.ticks_ms()
         if self.wifi_at is None or time.ticks_diff(now, self.wifi_at) >= self.retry_ms:
@@ -593,6 +625,18 @@ class LocalService:
         now = time.ticks_ms()
         prev = self.health.stage if self.health else None
         try:
+            if self.health:
+                h = self.health
+                h.maintain(now)
+                if not self.connected:
+                    h.rssi = h.rssi_at = None
+                elif h.rssi_at is None or time.ticks_diff(now, h.rssi_at) >= 5000:
+                    h.rssi_at = now
+                    try:
+                        value = self.wlan.status("rssi")
+                        h.rssi = value if type(value) is int else None
+                    except (AttributeError, OSError, ValueError, TypeError):
+                        h.rssi = None
             if self.journal is not None and (self.journal.requested or self.persist_at is None or time.ticks_diff(now, self.persist_at) >= 250):
                 if self.health:
                     self.health.step("nvs")
@@ -656,6 +700,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
     service = LocalService(wlan, modbus, counters, web, journal, health, last_values) if cooperative else None
     retry_at = None
     retry_ms = 1000
+    deferred_at = None
     while True:
         if health:
             health.progress()
@@ -698,6 +743,15 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
         if client is None and (not service or retry_at is None or time.ticks_diff(time.ticks_ms(), retry_at) >= retry_ms):
             if health:
                 health.step("mqtt_connect")
+            # Reporter la tentative, jamais les autres services. Limite anti-famine.
+            if service and web and web.stream and web.stream.sending:
+                now = time.ticks_ms()
+                if deferred_at is None:
+                    deferred_at = now
+                if time.ticks_diff(now, deferred_at) < 250:
+                    time.sleep_ms(5)
+                    continue
+            deferred_at = None
             print("Connexion MQTT", failures + 1)
             try:
                 client = connect_mqtt(service)

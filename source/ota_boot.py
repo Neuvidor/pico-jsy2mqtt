@@ -207,18 +207,18 @@ def deadline():
             raise RuntimeError("OTA: délai de validation dépassé")
 
 
+GZIP_PAGE = None
+
 def verified_cache(folder):
     # La liste est fixe. Un lot partiel ou périmé est ignoré en entier.
     import gc
     names = os.listdir(folder)
-    if len(names) != len(FILES) or "checksums.txt" not in names:
+    if len(names) != len(FILES)+1 or "checksums.txt" not in names:
         return False
     with open(folder + "/checksums.txt") as f:
         for name in FILES:
-            if not name.endswith(".py"):
-                continue
             gc.collect()
-            binary = name[:-3] + ".mpy"
+            binary = name[:-3] + ".mpy" if name.endswith(".py") else "index.html.gz"
             if binary not in names:
                 return False
             if f.readline().strip() != digest(name)[1] + " " + digest(folder+"/"+binary)[1]:
@@ -228,11 +228,13 @@ def verified_cache(folder):
 
 def activate_cache():
     import sys
-    folder = "/mpy169"
+    folder = "/mpy1610"
     if sys.implementation.name != "micropython" or sys.implementation.version[:2] != (1, 27):
         return False
     try:
         if verified_cache(folder):
+            global GZIP_PAGE
+            GZIP_PAGE = folder + "/index.html.gz"
             sys.path.insert(0, folder)
             return True
     except (OSError, ValueError, MemoryError):
