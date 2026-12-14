@@ -1,6 +1,22 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.6.10 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.6.11 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
+
+## V1.6.11 · Récupération du Wi-Fi
+
+[Archive USB précompilée](dist/JSY-1.6.11-USB.zip) pour ESP32 MicroPython 1.27.0 déjà configuré. Depuis le répertoire extrait, adapter COM7 au besoin.
+
+```powershell
+py -m mpremote connect COM7 fs cp app.py channels.py dashboard.py index.html index_store.py meters.py modbus_lib.py ota.py pulses.py restore.py :/ + fs cp -r mpy1611 :/ + fs cp ota_boot.py main.py :/ + reset + repl
+```
+
+Le lancement USB doit afficher BOOT import app mpy. Wi-Fi PM_NONE True confirme que la carte a accepté la désactivation de l’économie d’énergie Wi-Fi. Une ligne NET indique toutes les 30 s environ l’état de l’association, le RSSI, MQTT, les délais de connexion consécutifs, le nombre de relances radio et la RAM libre. Voir aussi /diagnostics, champs wifi et events. Le compteur resets du bloc wifi concerne uniquement la radio.
+
+- Si le Wi-Fi se déclare connecté, une relance nécessite au moins trois connexions MQTT consécutives expirées (110), 45 s depuis le premier échec et aucune requête HTTP reconnue depuis 45 s. Il s’agit d’un indice indirect. Une panne isolée du broker peut provoquer une relance en l’absence de trafic HTTP. Seule une réponse PING MQTT validée réarme cette protection.
+- Si l’association reste perdue pendant 120 s, une relance radio complète les tentatives de connexion habituelles. Les relances sont espacées de cinq minutes au minimum.
+- La radio est désactivée pendant au moins 500 ms. Le programme continue à traiter les compteurs, leur journal et le Modbus entre les appels au pilote. La carte ne redémarre pas volontairement pendant cette procédure.
+
+Construction avec python tools/build_mpy1611.py. Tests simulés dans tests/test_wifi1611.py, à confirmer sur matériel.
 
 ## V1.6.10 · Réseau et mémoire
 

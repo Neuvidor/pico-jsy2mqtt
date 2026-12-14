@@ -281,6 +281,7 @@ class Dashboard:
         health = getattr(self, "health", None)
         if health is not None:
             # Pas de chemin arbitraire, mot de passe ou jeton dans le diagnostic.
+            health.http_seen = self.now()
             health.http_route = {b"/": "page", b"/state": "state", b"/diagnostics": "diagnostics",
                                  b"/login": "login", b"/logout": "logout", b"/channels": "channels",
                                  b"/meters": "meters", b"/ota": "ota", b"/initialize": "initialize"}.get(path, "other")

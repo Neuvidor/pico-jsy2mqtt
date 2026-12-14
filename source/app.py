@@ -5,7 +5,7 @@ import time
 import gc
 from config import *
 
-PROJECT_VERSION = "1.6.10"
+PROJECT_VERSION = "1.6.11"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 DEBUG_MQTT = globals().get("DEBUG_MQTT", False)
@@ -343,6 +343,8 @@ class Health:
     def __init__(self, watchdog=None, cause=None):
         from array import array
         self.events = []
+        self.http_seen = None
+        self.radio = dict(pm_off=False, resets=0, timeouts=0, armed=True)
         self.rssi = None
         self.gc_check = self.rssi_at = None
         self.wdt = watchdog
@@ -535,7 +537,7 @@ class Health:
                     http_errors=self.http_errors)
 
     def details(self):
-        return dict(version=PROJECT_VERSION, health=self.status(), rssi_dbm=self.rssi,
+        return dict(version=PROJECT_VERSION, health=self.status(), rssi_dbm=self.rssi, wifi=self.radio,
                     event_columns=("uptime_ms","stage","errno","rssi_dbm","free"),
                     events=self.events,
                     stage_columns=("calls", "last_ms", "max_ms", "over_1s"),
@@ -566,6 +568,16 @@ class Health:
             pass
 
 
+def radio_on(wlan, health):
+    wlan.active(True)
+    try:
+        wlan.config(pm=network.WLAN.PM_NONE)
+        health.radio["pm_off"] = wlan.config("pm") == network.WLAN.PM_NONE
+    except (AttributeError, OSError, TypeError, ValueError):
+        health.radio["pm_off"] = False
+    print("Wi-Fi PM_NONE", health.radio["pm_off"])
+
+
 class LocalService:
     """Service des fonctions locales entre les opérations réseau.
 
@@ -585,6 +597,8 @@ class LocalService:
         self.suspended = False
         self.budget_at = None
         self.rows = self.meter_rows = None
+        self.off_at = self.failed_at = self.down_at = self.log_at = None
+        self.cool_at = None
 
     def begin(self):
         self.budget_at = time.ticks_ms()
@@ -592,9 +606,75 @@ class LocalService:
         self.rows = self.web.rows if self.web else None
         self.meter_rows = self.web.meter_rows if self.web else None
 
+    def timeout(self, error):
+        if not self.health:
+            return
+        r = self.health.radio
+        if self.health.errno(error) == 110:
+            if not r["timeouts"]:
+                self.failed_at = time.ticks_ms()
+            r["timeouts"] = min(255, r["timeouts"]+1)
+        else:
+            r["timeouts"] = 0
+
     def wifi(self):
-        # wlan.connect déclenche l'association; jamais de boucle sleep(1 s).
-        if self.wlan.isconnected():
+        now = time.ticks_ms()
+        h = self.health
+        if self.off_at is not None:
+            if time.ticks_diff(now, self.off_at) < 500:
+                return False
+            try:
+                radio_on(self.wlan, h)
+            except OSError as error:
+                self.off_at = now
+                print("Wi-Fi activation", error)
+                return False
+            self.off_at = None
+            self.wifi_at = self.wifi_started = None
+            self.retry_ms = 1000
+        online = self.wlan.isconnected()
+        if h:
+            r = h.radio
+            if self.log_at is None or time.ticks_diff(now, self.log_at) >= 30000:
+                self.log_at = now
+                print("NET", h.uptime//1000, "wifi", online, "rssi", h.rssi,
+                      "mqtt", self.mqtt, "timeouts", r["timeouts"],
+                      "resets", r["resets"], "free", h.free)
+            if online:
+                self.down_at = None
+            elif self.down_at is None:
+                self.down_at = now
+            if self.cool_at is not None and time.ticks_diff(now,self.cool_at) >= 300000:
+                self.cool_at = None
+            if h.http_seen is not None and time.ticks_diff(now,h.http_seen) >= 45000:
+                h.http_seen = None
+            # Une panne du broker seul ne doit pas provoquer une boucle radio.
+            stalled = (online and r["armed"] and not self.mqtt and r["timeouts"] >= 3
+                       and time.ticks_diff(now,self.failed_at) >= 45000
+                       and h.http_seen is None)
+            lost = not online and time.ticks_diff(now,self.down_at) >= 120000
+            if self.cool_at is None and (lost or stalled) and not self.suspended:
+                self.cool_at = now
+                reason = "wifi_lost" if lost else "wifi_stalled"
+                h.event(reason, None)
+                print("NET recovery", reason)
+                try:
+                    try:
+                        self.wlan.disconnect()
+                    except OSError:
+                        pass
+                    self.wlan.active(False)
+                except OSError as error:
+                    print("Wi-Fi arrêt", error)
+                else:
+                    self.connected = False
+                    self.off_at = now
+                    r["pm_off"] = r["armed"] = False
+                    r["resets"] += 1
+                    r["timeouts"] = 0
+                    self.down_at = None
+                    return False
+        if online:
             self.retry_ms = 1000
             self.wifi_at = self.wifi_started = None
             if not self.connected:
@@ -724,6 +804,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
                 journal.absent = 0
             if service:
                 service.mqtt = False
+                retry_at = None
+                retry_ms = 1000
                 if not service.connected and web:
                     web.close_stream()
                 service.tick()
@@ -758,6 +840,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
             except Exception as error:
                 if health:
                     health.mqtt_fault(error)
+                if service:
+                    service.timeout(error)
                 print("Connexion MQTT impossible", error)
                 if service:
                     retry_at = time.ticks_ms()
@@ -768,6 +852,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
                     retry_at = None
                 if health:
                     health.connections += 1
+                    health.radio["timeouts"] = 0
                 if journal is not None:
                     journal.absent = 0
                     journal.empty_since = None
@@ -873,6 +958,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
                         health.step("mqtt_ping")
                     check_ping(client)
                     last_ping = time.ticks_ms()
+                    if health:
+                        health.radio["armed"] = True
                     refresh_network = True
                     failures = 0
                 if health:
@@ -1094,7 +1181,7 @@ def run_device(health):
     modbus = ModbusJSY(uart, DEBUG, remember=True)
     boot_step("wifi_start", health)
     wlan = network.WLAN(network.STA_IF)
-    wlan.active(True)
+    radio_on(wlan, health)
     boot_step("wifi_ready", health)
     web = None
     if WEB_PORT:

@@ -1,4 +1,4 @@
-"""Lancer après la construction de dist/JSY-1.6.10-USB.zip."""
+"""Lancer après la construction de dist/JSY-1.6.11-USB.zip."""
 from pathlib import Path
 import tempfile, os, sys, zipfile
 
@@ -8,7 +8,7 @@ import ota_boot
 import dashboard
 
 assert "ota" not in sys.modules
-lazy = dashboard.DeferredOTA("1.6.10")
+lazy = dashboard.DeferredOTA("1.6.11")
 assert lazy.status()["phase"] == "idle" and "ota" not in sys.modules
 assert lazy.action is None
 lazy.abort_pending("test")
@@ -18,13 +18,13 @@ except ValueError:
     pass
 assert "ota" in sys.modules and lazy.manager
 with tempfile.TemporaryDirectory() as d:
-    with zipfile.ZipFile(root/"dist/JSY-1.6.10-USB.zip") as package:
+    with zipfile.ZipFile(root/"dist/JSY-1.6.11-USB.zip") as package:
         assert package.testzip() is None
         package.extractall(d)
     old = os.getcwd()
     try:
         os.chdir(d)
-        folder = "mpy1610"
+        folder = "mpy1611"
         assert set(os.listdir(".")) == set(ota_boot.FILES) | {"main.py","ota_boot.py",folder}
         assert ota_boot.verified_cache(folder)
         for f in ota_boot.FILES:
