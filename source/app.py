@@ -5,7 +5,7 @@ import time
 import gc
 from config import *
 
-PROJECT_VERSION = "1.6.11"
+PROJECT_VERSION = "1.6.12"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 DEBUG_MQTT = globals().get("DEBUG_MQTT", False)
@@ -94,6 +94,8 @@ def publish_version(client, strict=False):
         except Exception as error:
             print("Publication impossible", suffix, error)
             if strict:
+                if isinstance(error,OSError):
+                    raise
                 raise OSError("Publication version impossible")
 
 
@@ -343,6 +345,8 @@ class Health:
     def __init__(self, watchdog=None, cause=None):
         from array import array
         self.events = []
+        self.native = dict(free=None, largest=None, min_free=None, min_largest=None)
+        self.native_at = None
         self.http_seen = None
         self.radio = dict(pm_off=False, resets=0, timeouts=0, armed=True)
         self.rssi = None
@@ -435,11 +439,30 @@ class Health:
         except (MemoryError, AttributeError):
             pass
 
+    def sample_native(self, now, force=False):
+        if not force and self.native_at is not None and time.ticks_diff(now,self.native_at)<5000:
+            return
+        self.native_at = now
+        try:
+            import esp32
+            total = largest = 0
+            for heap in esp32.idf_heap_info(esp32.HEAP_DATA):
+                total += heap[1]
+                largest = max(largest,heap[2])
+            n = self.native
+            n["free"], n["largest"] = total, largest
+            for key, value in (("min_free",total),("min_largest",largest)):
+                if n[key] is None or value < n[key]:
+                    n[key] = value
+        except (ImportError, AttributeError, OSError, MemoryError, TypeError):
+            self.native["free"] = self.native["largest"] = None
+
     def maintain(self, now):
         # Aussi pendant les attentes réseau. Ne jamais nourrir le watchdog ici.
         if self.gc_check is not None and time.ticks_diff(now, self.gc_check) < 100:
             return
         self.gc_check = now
+        self.sample_native(now)
         self.sample()
         age = time.ticks_diff(now, self.gc_at)
         if age >= 5000 or (age >= 250 and self.free is not None and self.free < 20480):
@@ -448,7 +471,9 @@ class Health:
             self.step(previous)
 
     def mqtt_fault(self, error):
+        self.sample_native(time.ticks_ms(), True)
         self.event(self.stage, self.errno(error))
+        print("MQTT fault", self.stage, self.errno(error), "idf", self.native["free"], "largest", self.native["largest"])
         self.error = "MQTT " + type(error).__name__
         self.error_stage = self.stage
         self.error_errno = self.errno(error)
@@ -537,7 +562,7 @@ class Health:
                     http_errors=self.http_errors)
 
     def details(self):
-        return dict(version=PROJECT_VERSION, health=self.status(), rssi_dbm=self.rssi, wifi=self.radio,
+        return dict(version=PROJECT_VERSION, health=self.status(), rssi_dbm=self.rssi, wifi=self.radio, idf=self.native,
                     event_columns=("uptime_ms","stage","errno","rssi_dbm","free"),
                     events=self.events,
                     stage_columns=("calls", "last_ms", "max_ms", "over_1s"),
@@ -571,6 +596,11 @@ class Health:
 def radio_on(wlan, health):
     wlan.active(True)
     try:
+        # Un seul propriétaire des tentatives de connexion.
+        wlan.config(reconnects=0)
+    except (AttributeError, OSError, TypeError, ValueError):
+        print("Wi-Fi reconnects indisponible")
+    try:
         wlan.config(pm=network.WLAN.PM_NONE)
         health.radio["pm_off"] = wlan.config("pm") == network.WLAN.PM_NONE
     except (AttributeError, OSError, TypeError, ValueError):
@@ -591,7 +621,6 @@ class LocalService:
         self.bus_poll = modbus.poll
         self.net_local_ms = 0
         self.read_at = self.web_at = self.wifi_at = self.persist_at = self.wifi_started = None
-        self.retry_ms = 1000
         self.connected = False
         self.mqtt = False
         self.suspended = False
@@ -599,6 +628,7 @@ class LocalService:
         self.rows = self.meter_rows = None
         self.off_at = self.failed_at = self.down_at = self.log_at = None
         self.cool_at = None
+        self.phase = "idle"
 
     def begin(self):
         self.budget_at = time.ticks_ms()
@@ -610,7 +640,8 @@ class LocalService:
         if not self.health:
             return
         r = self.health.radio
-        if self.health.errno(error) == 110:
+        # Délai TCP, échec de réservation lwIP, manque de mémoire ou de buffers.
+        if self.health.errno(error) in (110, -203, 12, 105) or isinstance(error,MemoryError):
             if not r["timeouts"]:
                 self.failed_at = time.ticks_ms()
             r["timeouts"] = min(255, r["timeouts"]+1)
@@ -630,16 +661,26 @@ class LocalService:
                 print("Wi-Fi activation", error)
                 return False
             self.off_at = None
+            self.phase = "idle"
             self.wifi_at = self.wifi_started = None
-            self.retry_ms = 1000
         online = self.wlan.isconnected()
         if h:
             r = h.radio
+            r["phase"] = self.phase
             if self.log_at is None or time.ticks_diff(now, self.log_at) >= 30000:
                 self.log_at = now
+                h.sample_native(now, True)
                 print("NET", h.uptime//1000, "wifi", online, "rssi", h.rssi,
                       "mqtt", self.mqtt, "timeouts", r["timeouts"],
-                      "resets", r["resets"], "free", h.free)
+                      "resets", r["resets"], "free", h.free,
+                      "idf", h.native["free"], "largest", h.native["largest"],
+                      "phase", self.phase, "last_err", h.error_errno)
+                stats = getattr(self.modbus, "stats", None)
+                if isinstance(stats, dict):
+                    print("LOCAL JSY", stats.get("valid"), "timeouts", stats.get("timeouts"),
+                          "HTTP", h.http_requests, "errors", h.http_errors,
+                          "journal_seq", getattr(self.journal, "seq", None),
+                          "persist_errors", getattr(self.journal, "persist_errors", None))
             if online:
                 self.down_at = None
             elif self.down_at is None:
@@ -658,6 +699,8 @@ class LocalService:
                 reason = "wifi_lost" if lost else "wifi_stalled"
                 h.event(reason, None)
                 print("NET recovery", reason)
+                if self.web:
+                    self.web.stop_listener()
                 try:
                     try:
                         self.wlan.disconnect()
@@ -668,37 +711,46 @@ class LocalService:
                     print("Wi-Fi arrêt", error)
                 else:
                     self.connected = False
-                    self.off_at = now
+                    self.phase = "off"
+                    self.off_at = time.ticks_ms()
                     r["pm_off"] = r["armed"] = False
                     r["resets"] += 1
                     r["timeouts"] = 0
                     self.down_at = None
                     return False
         if online:
-            self.retry_ms = 1000
-            self.wifi_at = self.wifi_started = None
             if not self.connected:
                 print("Wi-Fi connecté", self.wlan.ifconfig())
+            self.phase = "online"
             self.connected = True
             return True
-        if self.connected and self.health:
-            self.health.event("wifi_down", None)
-        self.connected = False
-        now = time.ticks_ms()
-        if self.wifi_at is None or time.ticks_diff(now, self.wifi_at) >= self.retry_ms:
-            self.wifi_at = now
-            self.retry_ms = min(30000, self.retry_ms*2)
+        if self.connected or self.phase == "online":
+            if h:
+                h.event("wifi_down", None)
+            self.connected = False
+            if self.web:
+                self.web.stop_listener()
+            self.phase = "idle"
+        # status() peut retourner IDLE pendant une tentative réelle.
+        # Aucune reconfiguration avant expiration et déconnexion explicite.
+        if self.phase == "joining":
+            if time.ticks_diff(now,self.wifi_started) < 30000:
+                return False
             try:
-                connecting = self.wlan.status() == network.STAT_CONNECTING
-                if connecting and self.wifi_started is None:
-                    self.wifi_started = now
-                if not connecting or time.ticks_diff(now, self.wifi_started) >= 30000:
-                    if connecting:
-                        self.wlan.disconnect()
-                    self.wifi_started = now
-                    self.wlan.connect(WIFI_SSID, WIFI_PASSWORD)
-            except OSError as error:
-                print("Wi-Fi :", error)
+                self.wlan.disconnect()
+            except OSError:
+                pass
+            self.phase = "pause"
+            self.wifi_at = now
+            return False
+        if self.phase == "pause" and time.ticks_diff(now,self.wifi_at) < 2000:
+            return False
+        self.phase = "joining"
+        self.wifi_started = now
+        try:
+            self.wlan.connect(WIFI_SSID, WIFI_PASSWORD)
+        except OSError as error:
+            print("Wi-Fi association", error)
         return False
 
     def tick(self, force=False):
@@ -722,6 +774,8 @@ class LocalService:
                     self.health.step("nvs")
                 self.persist_at = now
                 self.journal.service(now)
+            # Le commit Flash peut durer plus longtemps qu'une trame JSY.
+            now = time.ticks_ms()
             if self.read_at is None or time.ticks_diff(now, self.read_at) >= 5:
                 if self.health:
                     self.health.step("modbus")
@@ -750,6 +804,8 @@ class LocalService:
             raise OSError("Budget réseau cumulé dépassé")
         if not self.wlan.isconnected():
             self.connected = False
+            if self.web:
+                self.web.stop_listener()
             raise OSError("Wi-Fi interrompu")
         if not self.suspended:
             self.tick()
@@ -842,7 +898,9 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
                     health.mqtt_fault(error)
                 if service:
                     service.timeout(error)
-                print("Connexion MQTT impossible", error)
+                    if isinstance(error,MemoryError) or Health.errno(error) == -203:
+                        gc.collect()
+                print("Connexion MQTT impossible", type(error).__name__, error)
                 if service:
                     retry_at = time.ticks_ms()
                     retry_ms = min(30000, retry_ms*2)
@@ -860,7 +918,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
                     health.step("mqtt_version")
                 try:
                     publish_version(client, strict=True)
-                except OSError as error:
+                except (OSError, MemoryError) as error:
                     if health:
                         health.mqtt_fault(error)
                     close_client(client)
@@ -1043,7 +1101,9 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
                         finally:
                             if service:
                                 service.suspended = False
-            except OSError as error:
+            except (OSError, MemoryError) as error:
+                if isinstance(error,MemoryError):
+                    gc.collect()
                 if health:
                     health.mqtt_fault(error)
                     health.step("mqtt_close")
@@ -1145,14 +1205,14 @@ def main():
 
 
 def run_device(health):
-    boot_step("index_store", health)
-    from index_store import startup_journal, RTCStorage
     boot_step("pulses", health)
     from pulses import build_inputs
-    boot_step("storage", health)
-    journal = startup_journal(INDEX_STORAGE, FRAM_ADDRESS)
     boot_step("pcnt", health)
     counters = build_inputs(PULSE_INPUTS, (TX_PIN, RX_PIN, LED_PIN, 21, 22))
+    boot_step("index_store", health)
+    from index_store import startup_journal, RTCStorage
+    boot_step("storage", health)
+    journal = startup_journal(INDEX_STORAGE, FRAM_ADDRESS)
     boot_step("irq", health)
     journal.attach(counters)
     boot_step("nvs", health)
@@ -1179,6 +1239,10 @@ def run_device(health):
     uart = UART(UART_ID, baudrate=9600, bits=8, parity=None, stop=1,
                 tx=Pin(TX_PIN), rx=Pin(RX_PIN), timeout=0, timeout_char=0)
     modbus = ModbusJSY(uart, DEBUG, remember=True)
+    # gc.mem_free inclut la croissance possible du tas sur ce port.
+    # Collecter les objets temporaires avant d'emprunter davantage à IDF.
+    if hasattr(gc, "threshold"):
+        gc.threshold(8192)
     boot_step("wifi_start", health)
     wlan = network.WLAN(network.STA_IF)
     radio_on(wlan, health)

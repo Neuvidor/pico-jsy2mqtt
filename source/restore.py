@@ -63,7 +63,11 @@ class CoopSocket:
         import select
         self.poller.modify(self.raw, flags)
         while True:
-            self._service(start, budget)
+            if time.ticks_diff(time.ticks_ms(), start) >= budget:
+                raise OSError(110)
+            self.service()
+            # Un ACK a pu arriver pendant le commit NVS ou pendant HTTP.
+            # Le lire immédiatement, sans prolonger l'attente si rien n'est prêt.
             ready = self.poller.poll(0)
             if ready:
                 ev = ready[0][1]
@@ -159,8 +163,8 @@ class CooperativeMQTT:
             raise
         start = time.ticks_ms()
         try:
-            # Adresse numérique uniquement: getaddrinfo ne doit pas interroger DNS.
-            address = socket.getaddrinfo(host, self.port, socket.AF_INET, socket.SOCK_STREAM)[0][-1]
+            # ESP32 connect() appelle déjà lwip_getaddrinfo. Ne pas le doubler.
+            address = (host, self.port)
             self.sock.connect(address, min(3000, int(timeout*1000)))
             flags = 2 if clean_session else 0
             payload = mqtt_string(self.client_id)
@@ -406,11 +410,18 @@ class Recovery:
     def __init__(self, reader, prefix, journal, version):
         self.reader, self.prefix, self.journal, self.version = reader, prefix, journal, version
         self.scan = None
+        self.poller = self.watched = None
         self.partial = {}
 
     def close(self):
-        close(self.reader)
+        if self.poller is not None:
+            try:
+                self.poller.unregister(self.watched)
+            except (OSError, KeyError, ValueError):
+                pass
+            self.poller = self.watched = None
         self.scan = None
+        close(self.reader)
 
     def step(self):
         try:
@@ -418,7 +429,9 @@ class Recovery:
                 import select
                 self.reader.connect(clean_session=True, timeout=3)
                 poller = select.poll()
-                poller.register(self.reader.sock.raw if isinstance(self.reader.sock, CoopSocket) else self.reader.sock, select.POLLIN)
+                self.watched = self.reader.sock.raw if isinstance(self.reader.sock, CoopSocket) else self.reader.sock
+                poller.register(self.watched, select.POLLIN)
+                self.poller = poller
                 self.scan = scan_counts(self.reader.sock, self.prefix, self.journal, self.version, poller, self.partial)
             result = next(self.scan)
             if result is None:

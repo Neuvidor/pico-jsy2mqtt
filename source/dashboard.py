@@ -129,11 +129,42 @@ class Dashboard:
         self.modbus = None
         self.ota = DeferredOTA(version) if version else None
         self.storage = storage
-        self.server = socket.socket()
-        self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.server.bind(("0.0.0.0", port))
-        self.server.listen(4)
-        self.server.setblocking(False)
+        self.port = port
+        self.server = self.retry_at = None
+        self.listen()
+
+    def listen(self):
+        now = self.now()
+        if self.retry_at is not None and self.elapsed(now, self.retry_at) < 5000:
+            return False
+        listener = None
+        try:
+            listener = socket.socket()
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("0.0.0.0", self.port))
+            listener.listen(2)
+            listener.setblocking(False)
+            self.server = listener
+            self.retry_at = None
+            return True
+        except (OSError,MemoryError) as error:
+            self.retry_at = now
+            if listener is not None:
+                try:
+                    listener.close()
+                except OSError:
+                    pass
+            print("HTTP listen", error)
+            return False
+
+    def stop_listener(self):
+        self.close_stream("wifi_down")
+        if self.server is not None:
+            try:
+                self.server.close()
+            except OSError:
+                pass
+            self.server = None
 
     def close_stream(self, result="closed"):
         stream = self.stream
@@ -154,10 +185,18 @@ class Dashboard:
 
     def poll(self, raw, mqtt, cache):
         from restore import would_block
+        if self.server is None and not self.listen():
+            return
         if self.stream is None:
             try:
                 client, _ = self.server.accept()
-            except OSError:
+            except (OSError,MemoryError) as error:
+                if isinstance(error,OSError) and would_block(error):
+                    return
+                if self.health:
+                    self.health.http_fault(error, "accept")
+                self.stop_listener()
+                self.retry_at = self.now()
                 return
             try:
                 self.stream = HttpStream(client, self.now())
@@ -264,17 +303,21 @@ class Dashboard:
         return True
 
     def handle(self, client, raw, mqtt, cache):
-        packet = b""
-        for _ in range(8):
-            part = client.recv(512)
-            if not part:
-                health = getattr(self, "health", None)
-                if health is not None:
-                    health.http_empty = min(0xffffffff, health.http_empty+1)
-                return
-            packet += part
-            if b"\r\n\r\n" in packet:
-                break
+        if isinstance(client, HttpStream):
+            # receive() a déjà assemblé la requête et borné sa taille.
+            packet, client.data = client.data, b""
+        else:
+            packet = b""
+            for _ in range(8):
+                part = client.recv(512)
+                if not part:
+                    health = getattr(self, "health", None)
+                    if health is not None:
+                        health.http_empty = min(0xffffffff, health.http_empty+1)
+                    return
+                packet += part
+                if b"\r\n\r\n" in packet:
+                    break
         head, body = packet.split(b"\r\n\r\n", 1)
         lines = head.split(b"\r\n")
         method, path, _ = lines[0].split()
@@ -282,7 +325,7 @@ class Dashboard:
         if health is not None:
             # Pas de chemin arbitraire, mot de passe ou jeton dans le diagnostic.
             health.http_seen = self.now()
-            health.http_route = {b"/": "page", b"/state": "state", b"/diagnostics": "diagnostics",
+            health.http_route = {b"/": "page", b"/state": "state", b"/live": "live", b"/diagnostics": "diagnostics",
                                  b"/login": "login", b"/logout": "logout", b"/channels": "channels",
                                  b"/meters": "meters", b"/ota": "ota", b"/initialize": "initialize"}.get(path, "other")
         headers = {}
@@ -322,7 +365,7 @@ class Dashboard:
             if self.journal:
                 result["journal"] = self.journal.diagnostics()
             return self.reply(client, "200 OK", json.dumps(result).encode())
-        if method == b"GET" and path == b"/state":
+        if method == b"GET" and path in (b"/state", b"/live"):
             if getattr(self, "counters", ()):
                 raw = raw.copy()
                 for i,c in enumerate(self.counters):
@@ -343,11 +386,19 @@ class Dashboard:
             if manager is not None:
                 result["ota"] = manager.status()
             if self.journal:
-                result["journal"] = self.journal.diagnostics()
+                if path == b"/live":
+                    j = self.journal
+                    result["journal"] = dict(checked=j.checked,local_mask=j.local_mask,
+                        nonvolatile_mode=j.flash.mode if j.flash else "fram" if j.local_enabled else "none",
+                        flash_error=j.flash_error,storage_warning=j.storage_warning,
+                        pending=[j.saved[i]-j.start[i] if not j.checked & (1<<i) else 0
+                                 for i in range(4)])
+                else:
+                    result["journal"] = self.journal.diagnostics()
                 result["required_mask"] = meters.required_mask(meter_rows)
                 result["ota_ready"] = meters.ready_for(mqtt, self.journal, meter_rows)
                 result["index_absent"] = getattr(self.journal, "absent", 0)
-            if getattr(self, "health", None) is not None:
+            if path == b"/state" and getattr(self, "health", None) is not None:
                 result["health"] = self.health.status()
             self.reply(client, "200 OK", json.dumps(result).encode())
             return
