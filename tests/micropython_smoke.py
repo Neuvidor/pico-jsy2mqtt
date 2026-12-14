@@ -60,3 +60,57 @@ finally:
         try: os.remove(prefix+"-%d.bin"%i)
         except OSError: pass
 print("OK - MicroPython unix: sauvegarde Flash CRC et reprise locale")
+
+# TCP réel sur le port Unix: mêmes appels socket/poll/memoryview que sur ESP32.
+import socket
+import time
+import select
+
+listener=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+listener.bind(("127.0.0.1",38183))
+listener.listen(1)
+listener.setblocking(False)
+poll=select.poll()
+poll.register(listener,select.POLLIN)
+peer=None
+incoming=bytearray()
+sent=False
+pump_calls=0
+def service():
+    global peer,sent,pump_calls
+    pump_calls+=1
+    if peer is None:
+        if poll.poll(0):
+            peer,_=listener.accept()
+            peer.setblocking(False)
+        return
+    try:
+        part=peer.recv(256)
+    except OSError as error:
+        if not restore.would_block(error):
+            raise
+        return
+    if part:
+        incoming.extend(part)
+    if not sent and len(incoming)>=2 and len(incoming)>=2+incoming[1]:
+        assert incoming[0]==0x10 and b"MQTT" in incoming
+        assert peer.send(b"\x20\x02\0\0")==4
+        sent=True
+
+client=restore.CooperativeMQTT(b"smoke","127.0.0.1",38183,None,None,60,service)
+try:
+    client.connect(timeout=3)
+    assert sent and pump_calls>0
+    client.publish(b"test/pulse",b"199",retain=True)
+    for _ in range(100):
+        service()
+        if b"test/pulse199" in incoming:
+            break
+        time.sleep_ms(5)
+    assert b"test/pulse199" in incoming
+finally:
+    if client.sock is not None: client.sock.close()
+    if peer is not None: peer.close()
+    listener.close()
+print("OK - MicroPython unix: véritable TCP non bloquant, CONNECT/CONNACK, PUBLISH et poll")

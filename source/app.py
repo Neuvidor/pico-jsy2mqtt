@@ -583,7 +583,7 @@ class LocalService:
                 snapshot_counters(view, self.counters, self.journal, local=True)
                 self.web.poll(view, self.mqtt, self.cache)
         finally:
-            if self.health and prev is not None:
+            if self.health and prev is not None and self.health.stage != prev:
                 self.health.step(prev)
 
     def __call__(self):
