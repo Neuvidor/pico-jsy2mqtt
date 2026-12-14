@@ -1,6 +1,35 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.6.6 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.6.7 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
+
+## V1.6.7 · Démarrage sur ESP32-WROOM-32D
+
+[Archive USB pour une carte déjà configurée en V1.6.6](dist/JSY-1.6.7-USB.zip). Cette version instrumente le démarrage. La cause de l'arrêt de la V1.6.6 reste à établir sur la carte physique.
+
+### Installation de secours par USB
+
+1. Relever les index, éviter les écoulements pendant l'arrêt et sauvegarder le contenu de la carte. Vérifier l'espace libre. Ne pas formater la Flash ni effacer la NVS.
+2. Décompresser l'archive sur le PC. Dans Thonny, interrompre le programme. Copier les fichiers applicatifs à la racine de l'ESP32 puis le dossier entier **mpy167** à la racine, en conservant son nom. Transférer **ota_boot.py** et **main.py** en dernier. Ne pas redémarrer pendant la copie.
+3. Conserver **boot.py**, **config.py**, les fichiers de réglage, les index et le marqueur. L'archive est une mise à niveau et ne contient aucun identifiant. Le branchement de référence reste TX17, RX16, LED2 et PCNT sur 25, 26, 27, 32.
+4. Redémarrer avec la console ouverte. Rechercher **BOOT import app mpy**, les quatre lignes **PCNT OK**, puis **BOOT wifi_ready** et **BOOT supervise**. Vérifier ensuite le Wi-Fi, MQTT, la page Web et chaque index. En cas d'arrêt, conserver la sortie depuis BOOT main, y compris le traceback éventuel.
+
+Les traces donnent les octets libres et alloués après collecte, le plus grand bloc ESP-IDF disponible pour les données, et le résumé MicroPython à trois étapes. Les deux allocateurs se recouvrent en partie. Ne pas additionner ces grandeurs. Le dernier repère indique la phase à examiner. La supervision peut être atteinte avant que le Wi-Fi ou MQTT soient connectés.
+
+### Compilation et OTA
+
+Le lanceur vérifie les empreintes des neuf sources et des neuf modules bytecode après la récupération OTA. Une divergence, un dossier incomplet ou une autre version majeure ou mineure de MicroPython entraîne le chargement des sources. Le mode **py** reste disponible. Les mises à jour OTA changent les dix fichiers habituels et ne remplacent ni le lanceur USB ni le cache. Une carte mise à jour uniquement par OTA n'obtient donc pas la précompilation. Retirer le dossier mpy167 permet de forcer le mode source au démarrage suivant.
+
+Le profil précompilé utilise le réseau coopératif et exclut une partie du code synchrone de simulation. Les sources conservent cet adaptateur pour les tests. Les modules volumineux sont chargés avant activation du Wi-Fi. Le gestionnaire de transfert OTA est chargé à la première action OTA authentifiée. La taille des .mpy ne mesure pas la RAM disponible sur ESP32.
+
+Reconstruction avec Python 3, depuis la racine du dépôt, sur une copie avec fins de ligne LF.
+
+```sh
+python -m pip install mpy-cross==1.27.0.post2
+python tools/build_mpy167.py
+python tests/test_boot167.py
+```
+
+Validation hors carte sous MicroPython 1.27.0 WebAssembly avec pilotes simulés jusqu'à l'entrée de la boucle réseau. Les budgets mémoire, le PCNT, les interruptions et la stabilité Wi-Fi doivent être vérifiés sur le HW-394 réel.
 
 ## Câblage de l’ESP32, des quatre GIOANOLA et du JSY
 

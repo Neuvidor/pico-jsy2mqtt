@@ -207,9 +207,49 @@ def deadline():
             raise RuntimeError("OTA: délai de validation dépassé")
 
 
+def verified_cache(folder):
+    # La liste est fixe. Un lot partiel ou périmé est ignoré en entier.
+    import gc
+    names = os.listdir(folder)
+    if len(names) != len(FILES) or "checksums.txt" not in names:
+        return False
+    with open(folder + "/checksums.txt") as f:
+        for name in FILES:
+            if not name.endswith(".py"):
+                continue
+            gc.collect()
+            binary = name[:-3] + ".mpy"
+            if binary not in names:
+                return False
+            if f.readline().strip() != digest(name)[1] + " " + digest(folder+"/"+binary)[1]:
+                return False
+    return True
+
+
+def activate_cache():
+    import sys
+    folder = "/mpy167"
+    if sys.implementation.name != "micropython" or sys.implementation.version[:2] != (1, 27):
+        return False
+    try:
+        if verified_cache(folder):
+            sys.path.insert(0, folder)
+            return True
+    except (OSError, ValueError, MemoryError):
+        pass
+    return False
+
+
 def launch():
     # Ne pas exécuter des fichiers partiellement restaurés si le support est en défaut.
+    import gc
+    gc.collect()
+    print("BOOT OTA recover")
     recover()
+    gc.collect()
+    mode = activate_cache()
+    gc.collect()
+    print("BOOT import app", "mpy" if mode else "py", gc.mem_free())
     try:
         import app
         if TRIAL and app.PROJECT_VERSION != manifest_at(NEW)["version"]:

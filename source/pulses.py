@@ -62,4 +62,9 @@ def build_inputs(settings, reserved):
         if gpio in used or gpio not in (4, 13, 14, 18, 19, 23, 25, 26, 27, 32, 33):
             raise ValueError("GPIO PCNT indisponible ou en double")
         used.add(gpio)
-    return [PulseInput(i, row) for i, row in enumerate(settings)]
+    result = []
+    for i, row in enumerate(settings):
+        print("BOOT PCNT", i, "GPIO", row[0])
+        result.append(PulseInput(i, row))
+        print("PCNT OK", i)
+    return result

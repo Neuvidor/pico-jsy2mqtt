@@ -2,7 +2,7 @@ import socket
 import json
 import channels
 import meters
-import ota
+import ota_boot
 import os
 import time
 import binascii
@@ -68,6 +68,39 @@ class HttpSocket:
         return pos
 
 
+class DeferredOTA:
+    """Le code de transfert est chargé lors de la première action authentifiée."""
+    def __init__(self, version):
+        self.version = version
+        self.manager = None
+
+    @property
+    def action(self):
+        return self.manager.action if self.manager else None
+
+    def status(self):
+        if self.manager:
+            return self.manager.status()
+        return dict(protocol=ota_boot.PROTOCOL, phase="idle", received=0,
+                    total=0, error="", rollback=ota_boot.state()=="ready",
+                    trial=ota_boot.TRIAL, version=self.version)
+
+    def handle(self, *args):
+        if self.manager is None:
+            import gc
+            gc.collect()
+            import ota
+            self.manager = ota.Manager(self.version)
+        return self.manager.handle(*args)
+
+    def abort_pending(self, reason):
+        if self.manager:
+            self.manager.abort_pending(reason)
+
+    def perform(self, flush):
+        return self.manager.perform(flush)
+
+
 class Dashboard:
     def __init__(self, port, key, storage, version=""):
         self.journal = None
@@ -82,7 +115,7 @@ class Dashboard:
         self.sync_pending = False
         self.health = None
         self.bounded = True
-        self.ota = ota.Manager(version) if version else None
+        self.ota = DeferredOTA(version) if version else None
         self.storage = storage
         self.server = socket.socket()
         self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -233,8 +266,8 @@ class Dashboard:
                 result["ota"] = manager.status()
             if self.journal:
                 result["journal"] = self.journal.diagnostics()
-                result["required_mask"] = ota.required_mask(meter_rows)
-                result["ota_ready"] = ota.ready_for(mqtt, self.journal, meter_rows)
+                result["required_mask"] = meters.required_mask(meter_rows)
+                result["ota_ready"] = meters.ready_for(mqtt, self.journal, meter_rows)
                 result["index_absent"] = getattr(self.journal, "absent", 0)
             if getattr(self, "health", None) is not None:
                 result["health"] = self.health.status()

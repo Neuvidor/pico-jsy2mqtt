@@ -2,10 +2,10 @@
 from machine import UART, Pin, reset, Timer
 import network
 import time
-from modbus_lib import ModbusJSY
+import gc
 from config import *
 
-PROJECT_VERSION = "1.6.6"
+PROJECT_VERSION = "1.6.7"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 DEBUG_MQTT = globals().get("DEBUG_MQTT", False)
@@ -32,7 +32,32 @@ def git_blob(path):
         return "indisponible"
 
 
-MAIN_BLOB = git_blob(globals().get("__file__", "app.py"))
+_path = globals().get("__file__", "app.py")
+MAIN_BLOB = git_blob("app.py" if _path.endswith(".mpy") else _path)
+
+
+def boot_step(stage, health=None):
+    if health is not None:
+        health.stage = stage
+    gc.collect()
+    if hasattr(gc, "mem_free"):
+        print("BOOT", stage, "free", gc.mem_free(), "allocated", gc.mem_alloc())
+        try:
+            import esp32
+            heaps = esp32.idf_heap_info(esp32.HEAP_DATA)
+            print("IDF largest", max(h[2] for h in heaps))
+        except (ImportError, AttributeError, OSError, MemoryError, ValueError):
+            pass
+        gc.collect()
+        if stage in ("app", "wifi_start", "supervise"):
+            try:
+                import micropython
+                micropython.mem_info()
+            except (ImportError, AttributeError, MemoryError):
+                pass
+
+
+boot_step("app")
 
 
 def mqtt_suffix(key):
@@ -606,7 +631,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
     import channels
     import meters
     import ota_boot
-    from ota import required_mask, ready_for
+    from meters import required_mask, ready_for
     rows = None if web else channels.load()
     meter_rows = meters.load(False) if counters and not web else None
     # Sans meters.json, les PCNT utilisent PULSE_INPUTS ; publier aussi ces
@@ -936,6 +961,7 @@ def main():
         watchdog = machine.WDT(timeout=60000)
     except (AttributeError, OSError, ValueError) as error:
         print("Watchdog indisponible", type(error).__name__)
+    boot_step("health")
     health = Health(watchdog, machine.reset_cause())
     health.progress()
     try:
@@ -954,31 +980,54 @@ def main():
 
 
 def run_device(health):
-    from pulses import build_inputs
+    boot_step("index_store", health)
     from index_store import startup_journal, RTCStorage
+    boot_step("pulses", health)
+    from pulses import build_inputs
+    boot_step("storage", health)
     journal = startup_journal(INDEX_STORAGE, FRAM_ADDRESS)
+    boot_step("pcnt", health)
     counters = build_inputs(PULSE_INPUTS, (TX_PIN, RX_PIN, LED_PIN, 21, 22))
+    boot_step("irq", health)
     journal.attach(counters)
+    boot_step("nvs", health)
     journal.flash_tick(time.ticks_ms(), force=True)
     if journal.protected:
         try:
             journal.protect()
         except OSError as error:
             print("Marqueur Flash à réessayer", error)
-    wlan = network.WLAN(network.STA_IF)
-    wlan.active(True)
+    # Compiler les imports volumineux avant de réserver les buffers Wi-Fi.
+    boot_step("modbus_import", health)
+    from modbus_lib import ModbusJSY
+    boot_step("channels", health)
+    import channels
+    boot_step("meters", health)
+    import meters
+    if WEB_PORT:
+        boot_step("dashboard", health)
+        from dashboard import Dashboard
+    boot_step("restore", health)
+    import restore
+    boot_step("uart", health)
+    print("UART", UART_ID, "TX", TX_PIN, "RX", RX_PIN, "LED", LED_PIN)
     uart = UART(UART_ID, baudrate=9600, bits=8, parity=None, stop=1,
                 tx=Pin(TX_PIN), rx=Pin(RX_PIN), timeout=100, timeout_char=15)
     modbus = ModbusJSY(uart, DEBUG, remember=True)
+    boot_step("wifi_start", health)
+    wlan = network.WLAN(network.STA_IF)
+    wlan.active(True)
+    boot_step("wifi_ready", health)
     web = None
     if WEB_PORT:
-        from dashboard import Dashboard
+        boot_step("http_start", health)
         try:
             web = Dashboard(WEB_PORT, WEB_EDIT_KEY, "rtc" if isinstance(journal.backend, RTCStorage) else "fram", PROJECT_VERSION)
             web.journal = journal
             web.health = health
         except OSError as error:
             print("Serveur Web indisponible", error)
+    boot_step("supervise", health)
     supervise(wlan, modbus, counters, web, journal, health, cooperative=globals().get("COOPERATIVE_NETWORK", True))
 
 

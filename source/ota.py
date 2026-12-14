@@ -7,23 +7,7 @@ import ota_boot as boot
 CHUNK = 768
 
 
-def required_mask(rows=None):
-    if rows is None:
-        return 15
-    return sum(1 << i for i, row in enumerate(rows) if row["enabled"])
-
-
-def ready_for(mqtt, journal, rows=None):
-    mask = required_mask(rows)
-    if not mqtt or journal is None or journal.fault:
-        return False
-    known = journal.checked
-    if getattr(journal, "local_enabled", False) is True:
-        if journal.flash_pending or journal.flash_error:
-            return False
-        if not journal.damaged:
-            known = journal.local_mask
-    return bool(known & mask == mask)
+from meters import required_mask, ready_for
 
 
 class Manager:

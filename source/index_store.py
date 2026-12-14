@@ -543,8 +543,10 @@ class Journal:
             c.base += restored
         for c in counters:
             trigger = Pin.IRQ_FALLING if c.edge == "falling" else Pin.IRQ_RISING
+            print("BOOT IRQ GPIO", c.pin)
             c.pin.irq(trigger=trigger, handler=self.checkpoint)
         # Rattrapage si le filtre PCNT a validé le front après le callback.
+        print("BOOT timer 0")
         self.timer = Timer(0)
         self.timer.init(period=NVS_CHECK_MS, mode=Timer.PERIODIC, callback=self.checkpoint)
         self.checkpoint()
