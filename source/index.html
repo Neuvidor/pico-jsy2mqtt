@@ -135,6 +135,14 @@ nav button.active{color:#49e3c2;background:#153143}nav button:disabled{opacity:.
  #paramList input,#paramList select{font-size:16px}
  #paramList h3{font-size:16px}
 }
+#paramList input[name=offset]{font-variant-numeric:tabular-nums;min-width:110px}
+#paramList .sync{font-size:13px;margin:6px 0;color:#55e6c6;padding:8px}
+#syncDialog{width:min(94vw,420px);overflow-wrap:anywhere}
+#syncInfo{white-space:pre-line;line-height:1.55}
+#syncOffset{color:#ffcb90}
+#syncApply{background:#45dfbf;color:#071523}
+#paramList select[name=color]{max-width:118px}
+@media(min-width:1400px){#paramList table{table-layout:fixed}#paramList td,#paramList th{padding:8px 4px}#paramList input[name=name]{min-width:0}#paramList table:last-of-type th:nth-child(1){width:5%}#paramList table:last-of-type th:nth-child(2){width:8%}#paramList table:last-of-type th:nth-child(3){width:5%}#paramList table:last-of-type th:nth-child(4){width:16%}#paramList table:last-of-type th:nth-child(5){width:10%}#paramList table:last-of-type th:nth-child(6){width:9%}#paramList table:last-of-type th:nth-child(7){width:13%}#paramList table:last-of-type th:nth-child(8){width:9%}#paramList table:last-of-type th:nth-child(9){width:6%}#paramList table:last-of-type th:nth-child(10){width:10%}#paramList .sync{font-size:12px;padding:6px 2px}}
 </style>
 <body>
 <nav aria-label="Navigation principale">
@@ -172,6 +180,12 @@ nav button.active{color:#49e3c2;background:#153143}nav button:disabled{opacity:.
 <details><summary>Journal OTA · derniers événements</summary><ol id="otaHistory"></ol></details>
 </section>
 </main>
+<dialog id="syncDialog" aria-labelledby="syncTitle"><h2 id="syncTitle">Synchronisation mécanique</h2>
+<p id="syncInfo"></p><label>Index mécanique relevé (<span id="readingUnit"></span>)<input id="reading" inputmode="decimal" maxlength="24"></label>
+<p id="syncOffset"></p><small>L’ESP32 calculera l’offset lors de l’enregistrement. Relever l’index juste avant d’enregistrer, de préférence sans écoulement.</small>
+<label><input type="checkbox" id="syncOK"> Je confirme la synchronisation et le recalcul.</label>
+<button id="syncLogin" hidden>Se reconnecter</button>
+<div class="line"><button id="syncCancel">Annuler</button><button id="syncApply">Appliquer</button></div></dialog>
 <dialog id="loginDialog"><form id="loginForm"><h2>Login</h2><label>Mot de passe<input name="key" type="password" autocomplete="current-password" required maxlength="128"></label><p id="loginError" role="alert"></p><div class="line"><button type="button" id="loginCancel">Annuler</button><button>Se connecter</button></div></form></dialog>
 <script>
 const $=id=>document.getElementById(id);
@@ -186,7 +200,7 @@ function authUI(){
  $('authNav').textContent=session?'Logout':'Login';$('sessionLabel').textContent=session?'Administrateur':'Lecture seule';
  $('authNav').disabled=busy||(!session&&state&&!state.editable);
  if(view==='settings'&&state){
-  if(!base||!dirty&&!busy&& !tables(state).every((a,i)=>equalRows(a,base[i])))build();
+  if(!base||!syncing&&!dirty&&!busy&& !tables(state).every((a,i)=>equalRows(a,base[i])))build();
   review()
  }
  otaButtons()
@@ -203,7 +217,7 @@ function render(s){
   s.rows.forEach((r,i)=>{if(!r.enabled){historyData[i]=[];return}const card=add(cards,'div','','card');card.style.setProperty('--ink',r.color);add(card,'strong',r.icon+' '+r.name);const get=k=>d['ch'+(i+1)+'_'+k],p=get('power');add(card,'div',fmt(p,0)+' W','power');if(p==null)add(card,'div','Sans mesure','flow');graph(card,i,p,r.color);for(const [n,k,u,precision] of [['Tension','voltage','V',1],['Courant','current','A',2],['FP','power_factor','',2],['Énergie +','energy_pos','kWh',3],['Énergie −','energy_neg','kWh',3]])line(card,n,fmt(get(k),precision)+' '+u)});
   if(!cards.children.length)add(cards,'small','Aucune voie active');
   const pulses=$('pulses');pulses.replaceChildren();let n=0;
-  (s.meters||[]).forEach((r,i)=>{if(!r.enabled)return;n++;const k='pulse/'+(i+1)+'/',card=add(pulses,'div','','meter-card');card.style.setProperty('--ink',r.color);add(card,'strong',r.icon+' '+r.name);add(card,'b',d[k+'total']==null?'Index inconnu':(s.meter_counts?.[i]!=null?total(s.meter_counts[i],r.weight):String(d[k+'total'])).replace('.',',')+' '+(d[k+'unit']||''));if(s.meter_counts?.[i]!=null){add(card,'small',s.meter_counts[i]+' impulsions brutes');if(s.journal&&!(s.journal.checked&(1<<i)))add(card,'small','Index local provisoire · synchronisation différée');}else if(s.journal)add(card,'small','+'+(s.journal.pending?.[i]??0)+' impulsions locales depuis la base inconnue');add(card,'small',String(r.weight).replace('.',',')+' '+r.unit+'/imp')});
+  (s.meters||[]).forEach((r,i)=>{if(!r.enabled)return;n++;const k='pulse/'+(i+1)+'/',card=add(pulses,'div','','meter-card');card.style.setProperty('--ink',r.color);add(card,'strong',r.icon+' '+r.name);add(card,'b',d[k+'total']==null?'Index inconnu':String(d[k+'total']).replace('.',',')+' '+(d[k+'unit']||''));if(s.meter_counts?.[i]!=null){add(card,'small',s.meter_counts[i]+' impulsions brutes');if(s.journal&&!(s.journal.checked&(1<<i)))add(card,'small','Index local provisoire · synchronisation différée');}else if(s.journal)add(card,'small','+'+(s.journal.pending?.[i]??0)+' impulsions locales depuis la base inconnue');add(card,'small',String(r.weight).replace('.',',')+' '+r.input_unit+'/imp')});
   $('activeCount').textContent=n+' entrée(s) active(s)';if(!n)add(pulses,'small','Aucun compteur actif')
  }
  $('otaInstalled').textContent='v'+s.version;authUI()
@@ -226,19 +240,63 @@ function fixed(v){
  const [n,d='']=s.split('.');
  return Number(n)+'.'+d.padEnd(3,'0')
 }
-function total(count,value){
- if(count==null||!value)return '—';
- const [n,d='']=value.split('.'),places=Math.max(3,d.length);
- const s=(BigInt(count)*BigInt(n+d.padEnd(places,'0'))).toString().padStart(places+1,'0');
- return s.slice(0,-places)+'.'+s.slice(-places)
+const scale=10n**12n, maxOffset=999999999999n*10n**9n;
+function scaled(v){
+ const [a,b='']=v.split('.');
+ return BigInt(a+b.padEnd(12,'0'))
 }
+function exact(v){
+ const s=(v<0n?-v:v).toString().padStart(13,'0');
+ return (v<0n?'-':'')+s.slice(0,-12)+'.'+s.slice(-12,-9)+s.slice(-9).replace(/0+$/,'')
+}
+function rawValue(count,r){
+ if(count==null||!r.weight)return null;
+ const n=BigInt(count)*scaled(r.weight);
+ if(r.input_unit===r.unit)return n;
+ const pair=r.input_unit+'>'+r.unit;
+ if(['L>m³','Wh>kWh'].includes(pair))return n/1000n;
+ if(['m³>L','kWh>Wh'].includes(pair))return n*1000n;
+ return null
+}
+function manual(v){
+ const s=v.trim().replace(',','.');
+ return /^[+-]?\d{1,9}(\.\d{1,3})?$/.test(s)?exact(scaled(s)):null
+}
+let syncing=null;
+function previewSync(){
+ const e=syncing;if(!e)return;
+ const r=e.row,n=state.meter_counts?.[e.i],v=rawValue(n,r);
+ const t=$('reading').value.trim().replace(',','.');
+ const ok=/^\d{1,20}(\.\d{1,3})?$/.test(t)&&v!==null;
+ const diff=ok?scaled(t)-v:null;
+ const prior=v===null?null:v+scaled(r.offset);
+ $('syncInfo').textContent=e.id+' · '+r.name+'\n'+n+' imp × '+r.weight+' '+r.input_unit+'/imp\nSans correction · '+(v===null?'—':exact(v))+' '+r.unit+'\nOffset · '+r.offset+' '+r.unit+'\nIndex actuel · '+(prior===null?'—':exact(prior))+' '+r.unit;
+ $('syncOffset').textContent=ok?'Offset estimé · '+exact(diff)+' '+r.unit+(diff>maxOffset||diff< -maxOffset?' · Hors limites':scaled(t)<prior?' · Attention, baisse de l’index.':''):'Saisir un index positif ou nul, trois décimales maximum.';
+ $('syncLogin').hidden=!!session;
+ $('syncApply').disabled=!session||busy||!ok||diff>maxOffset||diff< -maxOffset||!$('syncOK').checked||e.blocked
+}
+function openSync(e){
+ syncing=e;$('reading').value=e.target??'';$('syncOK').checked=false;
+ $('readingUnit').textContent=e.row.unit;previewSync();$('syncDialog').showModal()
+}
+$('syncLogin').onclick=()=>$('authNav').click();
+$('syncDialog').onclose=()=>{syncing=null};
+$('syncCancel').onclick=()=>$('syncDialog').close();
+$('reading').oninput=()=>{$('syncOK').checked=false;previewSync()};
+$('syncOK').onchange=previewSync;
+$('syncApply').onclick=()=>{
+ previewSync();if($('syncApply').disabled)return;
+ const e=syncing;e.target=exact(scaled($('reading').value.trim().replace(',','.')));
+ e.calc.checked=true;syncing=null;$('syncDialog').close();review();
+ $('feedback').textContent='Cible préparée. Enregistrer pour synchroniser avec le compteur actuel.'
+};
 function build(){
  base=tables(state).map(a=>a.slice());editors=[];
  const root=$('paramList');root.replaceChildren();
  base.forEach((rows,m)=>{
   const title=add(root,'h3',m?'Compteurs à impulsions':'Mesures électriques');
   const badge=add(title,'small','');
-  const labels=m?['Actif','Entrée','GPIO','Nom','Coef./imp','Unité','Icône','Couleur','Index brut / calculé']:['Actif','Voie','Nom','Inversion','Négatif autorisé','Icône','Couleur'];
+  const labels=m?['Actif','Entrée','GPIO','Nom','Coef./imp','Unité/imp','Offset','Index en','Icône','Couleur','Index brut / calculé']:['Actif','Voie','Nom','Inversion','Négatif autorisé','Icône','Couleur'];
   const table=add(root,'table','');table.setAttribute('aria-label',title.textContent);
   const head=table.createTHead().insertRow();
   for(const name of labels)add(head,'th',name).scope='col';
@@ -260,6 +318,10 @@ function build(){
    if(m){
     const w=field('weight',20);w.inputMode='decimal';w.value=fixed(r.weight)||r.weight;
     w.onblur=()=>{w.value=fixed(w.value)||w.value};
+    const iu=field('input_unit',['L','m³','Wh','kWh','imp','=']);
+    iu.lastChild.textContent='Identique';iu.lastChild.value='=';
+    iu.value=units.includes(r.input_unit)?r.input_unit:'=';
+    const offset=field('offset',24);offset.inputMode='decimal';offset.onblur=()=>{offset.value=manual(offset.value)||offset.value};
     const td=cell(),u=field('unit',[...units,'Autre'],td),c=field('custom',12,td);
     if(!units.includes(r.unit)){u.value='Autre';c.value=r.unit}
    }else{field('invert',true);field('allow_negative',true)}
@@ -268,6 +330,8 @@ function build(){
    const e={m,i,id,f,body,badge};editors.push(e);
    if(!m)return;
    const td=cell();e.raw=add(td,'small','');e.sum=add(td,'strong','');
+   e.pending=add(td,'small','');e.sync=add(td,'button','Synchroniser','sync');e.sync.onclick=()=>openSync(e);
+   e.undo=add(td,'button','Retirer la cible','sync');e.undo.onclick=()=>{e.target=null;e.calc.checked=false;review()};
    const more=body.insertRow().insertCell();more.colSpan=labels.length;e.more=more;
    for(const [key,msg] of [['calc','J’accepte le recalcul de tout l’index et le risque de discontinuité dans Home Assistant.'],['off','Je confirme la désactivation et l’effacement des sauvegardes MQTT après sauvegarde locale. Le comptage local continue. Une coupure peut perdre les impulsions non sauvegardées.']]){
     const label=add(more,'label','');const x=e[key]=add(label,'input','');x.type='checkbox';label.append(' '+msg)
@@ -276,7 +340,10 @@ function build(){
    e.init=add(more,'div','');e.input=add(e.init,'input','');e.input.placeholder='Base brute réelle au démarrage';e.input.setAttribute('aria-label',id+' · Base brute réelle');e.input.maxLength=20;e.input.inputMode='numeric';
    e.action=add(e.init,'button','Initialiser l’index connu');e.action.onclick=()=>initialize(e);
    body.oninput=ev=>{
-    if([f.weight,f.unit,f.custom].includes(ev.target))e.calc.checked=false;
+    if([f.weight,f.unit,f.input_unit,f.custom,f.offset,f.enabled].includes(ev.target)){
+     e.calc.checked=false;e.target=null;
+     if(ev.target===f.unit&&f.unit.value==='Autre')f.input_unit.value='='
+    }
     if(ev.target===f.enabled)e.off.checked=false
    }
   });
@@ -297,11 +364,27 @@ function review(){
    const v=fixed(row.weight),legacy=!fixed(r.weight)&&row.weight===r.weight;
    row.weight=legacy||v&&v===fixed(r.weight)?r.weight:v;
    const bad=!row.weight||row.enabled&&Number(row.weight)===0;
-   e.problem.textContent=bad?'Coefficient incorrect. De 0.001 à 9999.999 si actif, trois décimales maximum.':legacy?'Ancien coefficient conservé sans arrondi.':'';
-   const n=state.meter_counts?.[i],calc=row.weight!==r.weight||row.unit!==r.unit;
-   e.raw.textContent=n==null?'Inconnu':n+' imp';
-   const label=w=>total(n,w);
-   e.sum.textContent=(calc&&n!=null?label(r.weight)+' '+r.unit+' → ':'')+(n==null||bad?'—':label(row.weight)+' '+row.unit);
+   row.input_unit=f.input_unit.value==='='?row.unit:f.input_unit.value;
+   row.offset=row.offset===r.offset?r.offset:manual(row.offset);
+   const n=state.meter_counts?.[i],raw=rawValue(n,row),prev=rawValue(n,r);
+   const old=prev===null?null:prev+scaled(r.offset),target=e.target!=null;
+   const shift=target&&raw!==null?scaled(e.target)-raw:row.offset?scaled(row.offset):null;
+   const value=raw===null||shift===null?null:raw+shift;
+   const unitsChanged=row.unit!==r.unit||row.input_unit!==r.input_unit;
+   const calc=target||row.weight!==r.weight||unitsChanged||row.offset!==r.offset;
+   const verified=n!=null&&!!(state.journal?.checked&(1<<i))&&!state.journal?.fault;
+   e.blocked=bad||!row.enabled||!verified||raw===null||!row.offset;
+   const issue=bad?'Coefficient invalide.':!row.offset?'Offset signé sur trois décimales maximum.':
+    row.input_unit!==row.unit&&rawValue('1',row)===null?'Unités incompatibles.':
+    target&&e.blocked?'Synchronisation indisponible. Vérifier la voie et son index.':
+    shift>maxOffset||shift< -maxOffset?'Offset hors limites.':
+    (value!==null&&value<0n||n==null&&shift<0n&&calc)?'Index négatif ou inconnu.':'';
+   if(issue)invalid=true;
+   e.problem.textContent=issue||[unitsChanged?'Vérifier l’offset dans la nouvelle unité.':'',old!==null&&value!==null&&row.unit===r.unit&&value<old?'Attention, baisse de l’index.':'',legacy?'Ancien coefficient conservé.':''].filter(Boolean).join(' ');
+   e.raw.textContent=n==null?'Inconnu':n+' imp · '+(raw===null?'—':exact(raw))+' '+row.unit;
+   e.sum.textContent=(calc&&old!==null?exact(old)+' '+r.unit+' → ':'')+(value===null?'—':exact(value)+' '+row.unit);
+   e.pending.textContent=target?'Cible '+e.target+' '+row.unit+' · offset estimé '+(shift===null?'—':exact(shift)):'';
+   e.undo.hidden=!target;f.offset.readOnly=target;
    e.calc.parentNode.hidden=!calc;e.off.parentNode.hidden=!r.enabled||row.enabled;
    if(bad||calc&&!e.calc.checked||r.enabled&&!row.enabled&&!e.off.checked)invalid=true;
    const bit=1<<i,j=state.journal,missing=j&&!((j.local_mask??j.checked)&bit);
@@ -312,16 +395,16 @@ function review(){
   for(const k in row){
    const x=k==='unit'&&!f.custom.hidden?f.custom:f[k];
    f[k].classList.toggle('modified',row[k]!==r[k]);
-   const bad=k==='weight'?(!row.weight||row.enabled&&Number(row.weight)===0):typeof row[k]==='string'&&(!row[k]||/[\x00-\x1f\x7f]/.test(row[k]));
+   const bad=k==='offset'?!row.offset:k==='weight'?(!row.weight||row.enabled&&Number(row.weight)===0):typeof row[k]==='string'&&(!row[k]||/[\x00-\x1f\x7f]/.test(row[k]));
    x.classList.toggle('invalid',bad);if(bad)invalid=true
   }
-  if(!same(row,r))changed++
+  if(e.target!=null||!same(row,r))changed++
  }
- dirty=changed>0;
+ previewSync();dirty=changed>0;
  for(const e of editors){
   const list=editors.filter(x=>x.m===e.m);
   e.badge.textContent=list.filter(x=>x.row.enabled).length+'/'+list.length+' actives';
-  for(const x of e.body.querySelectorAll('input,select,button'))x.disabled=!session||busy||x===e.action&&dirty
+  for(const x of e.body.querySelectorAll('input,select,button'))x.disabled=!session||busy||x===e.action&&dirty||x===e.sync&&e.blocked
  }
  $('saveAll').disabled=!session||!dirty||busy||invalid;
  $('cancelAll').hidden=!dirty;$('cancelAll').disabled=busy;
@@ -348,20 +431,28 @@ $('saveAll').onclick=async()=>{
  busy=true;requestId++;authUI();const msg=$('feedback'),done=[];let step='Contrôle';
  msg.textContent='Enregistrement…';
  try{
+  const references=[];
+  async function saveMeter(e){
+   step=e.id;
+   const reply=await post('/meters',{index:e.i,before:base[1][e.i],row:e.row,target:e.target??undefined});
+   if(e.target!=null)references.push(e.id+' · '+reply.reference+' imp · offset '+reply.row.offset+' '+reply.row.unit);
+   base[1][e.i]=reply.row;e.f.offset.value=reply.row.offset;e.target=null;
+   e.calc.checked=e.off.checked=false;done.push(step)
+  }
+  for(const e of editors)if(e.target!=null)await saveMeter(e);
+  if(!references.length){
   const res=await fetch('/state',{headers:{'X-Session':session},cache:'no-store',signal:AbortSignal.timeout(15000)});
   if(!res.ok)throw Error('État indisponible');
   const latest=await res.json();
   if(!latest.authenticated){session=null;throw Error('Reconnectez-vous.')}
   if(!tables(latest).every((a,i)=>equalRows(a,base[i])))throw Error('Réglages modifiés ailleurs. Annuler puis vérifier les valeurs.');
+  }
   const rows=editors.filter(e=>!e.m).map(e=>e.row);
   if(!equalRows(rows,base[0])){
    step='JSY';await post('/channels',{before:base[0],rows});base[0]=rows;done.push(step)
   }
-  for(const e of editors)if(e.m&&!same(e.row,base[1][e.i])){
-   step=e.id;await post('/meters',{index:e.i,before:base[1][e.i],row:e.row});
-   base[1][e.i]=e.row;e.calc.checked=e.off.checked=false;done.push(step)
-  }
-  msg.textContent='Paramètres enregistrés.';dirty=false;base=null
+  for(const e of editors)if(e.m&&!done.includes(e.id)&&!same(e.row,base[1][e.i]))await saveMeter(e);
+  msg.textContent='Paramètres enregistrés. '+references.join(' · ');dirty=false;base=null
  }catch(err){msg.textContent=(done.length?'Confirmé '+done.join(', ')+'. ':'')+step+' · '+err.message+' Vérifier avant de réessayer.'}
  finally{await refresh();busy=false;authUI()}
 };

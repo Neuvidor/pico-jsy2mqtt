@@ -465,16 +465,27 @@ class Dashboard:
                 return self.reply(client, "400 Bad Request", json.dumps({"error": str(error)[:160]}).encode())
             return self.reply(client, "200 OK", json.dumps(result).encode())
         if path == b"/meters":
-            rows = meters.edit(self.meter_rows, request)
-            if rows is None:
-                return self.reply(client, "409 Conflict", b"{}")
-            i = request["index"]
-            if rows != self.meter_rows:
-                meters.save(rows)
-                self.meter_rows = rows
-                cache.clear()
-                self.sync_pending = True
-            return self.reply(client, "200 OK", b"{}")
+            try:
+                rows = meters.edit(self.meter_rows, request)
+                if rows is None:
+                    return self.reply(client, "409 Conflict", b"{}")
+                i = request["index"]
+                target = request.get("target")
+                known = self.journal and not self.journal.fault and self.journal.local_mask & (1<<i)
+                if target is not None and (not known or not self.journal.checked & (1<<i)):
+                    raise ValueError("Attendre la vérification de l’index")
+                # Point de référence unique, lu sur le PCNT au traitement du POST.
+                count = self.counters[i].count() if known and i<len(self.counters) else None
+                meters.correct(rows[i],count,target)
+                if rows != self.meter_rows:
+                    meters.save(rows)
+                    self.meter_rows = rows
+                    cache.clear()
+                    self.sync_pending = True
+                response=dict(row=rows[i],reference=str(count) if count is not None else None)
+            except (ValueError,TypeError,KeyError,OSError) as err:
+                return self.reply(client,"400 Bad Request",json.dumps(dict(error=str(err)[:120])).encode())
+            return self.reply(client, "200 OK", json.dumps(response).encode())
         if type(request) is dict:
             if channels.validate(request.get("before")) != self.rows:
                 return self.reply(client, "409 Conflict", b"{}")

@@ -26,7 +26,7 @@ def post(op,**kw):
     return m.handle(dict(op=op,token=m.token,**kw),True,journal)
 def begin(pack=manifest):
     global m
-    m=Manager('1.6.15')
+    m=Manager('1.6.16')
     return post('begin',manifest=pack)['received']
 def send(block):
     name,offset,b=block
@@ -50,7 +50,7 @@ def run():
     raises(ValueError,lambda:post('finish'))
     raises(ValueError,lambda:post('install'))
     raises(ValueError,lambda:send(blocks[1]))
-    for pack in [dict(manifest,protocol=1),dict(manifest,version='1.6.15'),
+    for pack in [dict(manifest,protocol=1),dict(manifest,version='1.6.16'),
                  dict(manifest,files=[['../a',1,'a'*64]]+manifest['files'][1:])]:
         raises(ValueError,lambda:begin(pack))
     with patch.object(os,'statvfs',return_value=(4096,0,0,1)):
@@ -118,7 +118,7 @@ def run():
     boot.healthy();reboot()
     assert boot.ACTIVE==boot.SLOTS[0] and not boot.TRIAL
     # Next installation writes B only. Rollback keeps A intact.
-    begin(dict(manifest,version='1.6.17'))
+    begin(dict(manifest,version='1.6.18'))
     for block in blocks:send(block)
     finish();install();reboot();assert boot.ACTIVE==boot.SLOTS[1]
     reboot();assert boot.ACTIVE==boot.SLOTS[0] and boot.verify(boot.ACTIVE)==manifest
@@ -127,7 +127,7 @@ def run():
     path=sys.path[:]
     old=boot.ACTIVE
     boot.mark("install",old,boot.SLOTS[1])
-    fake=Mock(PROJECT_VERSION="1.6.17")
+    fake=Mock(PROJECT_VERSION="1.6.18")
     fake.main.side_effect=MemoryError("simulation")
     with patch.dict(sys.modules,{"app":fake}),patch.object(gc,'mem_free',return_value=64000,create=True):
         raises(Reset,boot.launch)

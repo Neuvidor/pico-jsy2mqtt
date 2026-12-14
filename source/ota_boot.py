@@ -239,7 +239,7 @@ def activate_cache():
         GZIP_PAGE = ACTIVE + "/index.html.gz"
         sys.path.insert(0, "/" + ACTIVE)
         return True
-    folder = "/mpy1616"
+    folder = "/mpy1617"
     if sys.implementation.name != "micropython" or sys.implementation.version[:2] != (1, 27):
         return False
     try:

@@ -107,17 +107,17 @@ wifi.WLAN.return_value.connect.assert_called_once()
 client.connect.assert_called_once()
 assert mqtt.MQTTClient.call_count == 2
 messages = [call.args for call in client.publish.call_args_list]
-assert len(dict(messages)) == 51
+assert len(dict(messages)) == 63
 expected_topics = {"system/"+k for k in ("status", "version", "git_blob", "ip", "mac", "wifi_rssi")}
 expected_topics |= {"electricity/status", "electricity/frequency", "pulse/status"}
 expected_topics |= {"electricity/%d/%s" % (i,k) for i in (1,2) for k in ("voltage","current","power","power_factor","energy_pos","energy_neg","name")}
-expected_topics |= {"pulse/%d/%s" % (i,k) for i in range(1,5) for k in ("status","raw_count","value","unit","revision","name","factor")}
+expected_topics |= {"pulse/%d/%s" % (i,k) for i in range(1,5) for k in ("status","raw_count","value","unit","revision","name","factor","offset","input_unit","raw_total")}
 assert set(dict(messages)) == {("JSY-MK-194G/"+k).encode() for k in expected_topics}
 import hashlib
 with open("source/app.py", "rb") as source:
     main_bytes = source.read()
 expected = hashlib.sha1(b"blob %d\0" % len(main_bytes) + main_bytes).hexdigest()[:12]
-assert messages[:2] == [(b"JSY-MK-194G/system/version", b"1.6.16"),
+assert messages[:2] == [(b"JSY-MK-194G/system/version", b"1.6.17"),
                         (b"JSY-MK-194G/system/git_blob", expected.encode())]
 assert all(call.kwargs.get("retain") for call in client.publish.call_args_list)
 messages = [item for item in messages[2:] if not item[0].endswith(b"/status")]

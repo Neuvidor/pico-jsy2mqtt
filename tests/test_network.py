@@ -45,7 +45,7 @@ wlan = scenario([sample, sample, Done()], [first, second],
                 [True, False, False, True, True, True])
 wlan.connect.assert_called_once()
 for connection in (first, second):
-    connection.publish.assert_any_call(b"JSY-MK-194G/system/version", b"1.6.16", retain=True)
+    connection.publish.assert_any_call(b"JSY-MK-194G/system/version", b"1.6.17", retain=True)
     connection.publish.assert_any_call(b"JSY-MK-194G/system/git_blob", app["MAIN_BLOB"].encode(), retain=True)
 first.sock.close.assert_called_once()
 assert first.publish.call_count == second.publish.call_count == 19
@@ -239,22 +239,22 @@ rows = channels.defaults()
 meter_rows = meters.defaults()
 cache = {}
 app["publish_metadata"](client, wlan, rows, meter_rows, cache, True)
-assert client.publish.call_count == 13
+assert client.publish.call_count == 21
 assert payloads("system/ip") == [b"192.168.1.50"]
 assert payloads("system/mac") == [b"00:11:22:33:44:55"]
 assert payloads("system/wifi_rssi") == [b"-62"]
 assert payloads("pulse/1/factor") == [meter_rows[0]["weight"].encode()]
 app["publish_metadata"](client, wlan, rows, meter_rows, cache, True)
-assert client.publish.call_count == 13
+assert client.publish.call_count == 21
 meter_rows[2]["name"] = "Eau jardin"
 meter_rows[2]["weight"] = "0.25"
 app["publish_metadata"](client, wlan, rows, meter_rows, cache)
-assert client.publish.call_count == 15
+assert client.publish.call_count == 23
 assert payloads("pulse/3/name")[-1] == b"Eau jardin"
 assert payloads("pulse/3/factor")[-1] == b"0.25"
 wlan.status.return_value = -63
 app["publish_metadata"](client, wlan, rows, meter_rows, cache, True)
-assert client.publish.call_count == 16
+assert client.publish.call_count == 24
 assert payloads("system/wifi_rssi") == [b"-62", b"-63"]
 assert all(c.kwargs.get("retain") for c in client.publish.call_args_list)
 assert app["mqtt_suffix"]("pulse/3/revision") == "pulse/3/revision"
@@ -262,3 +262,17 @@ assert app["mqtt_suffix"]("pulse/3/count") == "pulse/3/raw_count"
 print("OK - métadonnées distinctes, déduplication et arborescence V1.5")
 
 assert app["mqtt_suffix"]("pulse/3/total") == "pulse/3/value"
+
+client=wire(Mock())
+meter_rows[0].update(weight="0.250",unit="m³",input_unit="L",offset="12.350")
+app["publish_metadata"](client,wlan,rows,meter_rows,{})
+saved={}
+for n in [3,3,4]:
+    data=meters.apply({"pulse/1/count":n},meter_rows)
+    app["publish_batch"](client,data,rows,saved)
+assert payloads("pulse/1/input_unit")==[b"L"]
+assert payloads("pulse/1/offset")==[b"12.350"]
+assert payloads("pulse/1/raw_count")==[b"3",b"4"]
+assert payloads("pulse/1/raw_total")==[b"0.00075",b"0.001"]
+assert payloads("pulse/1/value")==[b"12.35075",b"12.351"]
+print("OK MQTT 0.250 L/imp et conversion exacte vers m³")

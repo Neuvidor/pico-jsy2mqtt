@@ -5,7 +5,7 @@ import time
 import gc
 from config import *
 
-PROJECT_VERSION = "1.6.16"
+PROJECT_VERSION = "1.6.17"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 DEBUG_MQTT = globals().get("DEBUG_MQTT", False)
@@ -181,6 +181,8 @@ def publish_metadata(client, wlan, rows, meter_rows, cache, network_refresh=Fals
             prefix = "pulse/%d/" % (i+1)
             values[prefix + "name"] = row["name"]
             values[prefix + "factor"] = row["weight"]
+            values[prefix + "input_unit"] = row["input_unit"]
+            values[prefix + "offset"] = row["offset"]
     for key, value in values.items():
         if key not in cache or cache[key] != value:
             retained(client, key, str(value).encode())
@@ -204,7 +206,7 @@ def clear_disabled_pulses(client, rows, cache, journal):
                     continue
             # Ne jamais détruire la seule source d'un index non encore restauré.
             # Effacer aussi les alias historiques que restore pourrait relire.
-            for field in ("status", "name", "factor", "unit"):
+            for field in ("status", "name", "factor", "unit", "offset", "input_unit", "raw_total"):
                 retained(client, prefix+field, b"")
             # Supprimer les anciennes copies avant les nouvelles pour éviter
             # qu'une coupure au milieu du nettoyage ressuscite un ancien index.
@@ -1021,6 +1023,11 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
             active_meters = getattr(web, "meter_rows", None) if web else meter_rows
             if active_meters is not None:
                 data = meters.apply(data, active_meters)
+            elif meter_metadata_rows:
+                for i in range(len(meter_metadata_rows)):
+                    prefix = "pulse/%d/" % (i+1)
+                    if prefix+"total" in data:
+                        data[prefix+"raw_total"] = data[prefix+"total"]
             pulse_rows = active_meters or meter_metadata_rows
             data = meters.visible(data, pulse_rows)
             try:
