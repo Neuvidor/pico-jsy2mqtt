@@ -1,12 +1,12 @@
 {
   "protocol": 1,
-  "version": "1.6.10",
-  "commit": "6de1165347a7785ee256377ff9b6d1de1ddd4303",
+  "commit": "ba16a174d2fc4ac884608fbfdcf552fa47875d48",
+  "version": "1.6.11",
   "files": [
     [
       "app.py",
-      46162,
-      "fd3f45dc5a4691497f2fa4d1b9f054c812020e72c5dcf5858d69448248a474e9"
+      49728,
+      "4aee2d07652ef1663e75cae0263bbce9b057555f97eacc9a8f34d5ba2ba5eb4c"
     ],
     [
       "channels.py",
@@ -15,8 +15,8 @@
     ],
     [
       "dashboard.py",
-      17745,
-      "64e1ebdb4bbb38e892f7fc5247a93fed9b059f1eb1f14922de178044f17cf00e"
+      17787,
+      "19eda32ea9ac2294b3dec881631228c7c4c5c050eaabe464d01c786c8ff83bdf"
     ],
     [
       "index.html",
