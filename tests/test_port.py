@@ -74,7 +74,11 @@ uart.write.side_effect = write
 uart.any.side_effect = lambda: len(pending)
 uart.read.side_effect = read
 ticks = iter(range(0, 100000, 10))
-with patch.dict(sys.modules, modules), patch("time.sleep"), patch("time.sleep_ms", create=True), \
+poller = Mock()
+poller.poll.return_value = [(1, 1)]
+flash_class = index_store.FlashBackup
+with patch("select.poll", return_value=poller), patch("index_store.FlashBackup", side_effect=lambda: flash_class(_marker_dir.name+"/flash")), \
+        patch.dict(sys.modules, modules), patch("time.sleep"), patch("time.sleep_ms", create=True), \
         patch("time.ticks_ms", side_effect=lambda: next(ticks), create=True), \
         patch("time.ticks_diff", side_effect=lambda a,b: a-b, create=True):
     runpy.run_path("source/boot.py")
