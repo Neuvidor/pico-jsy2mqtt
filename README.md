@@ -1,4 +1,4 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.6.2 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.6.3 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
@@ -85,6 +85,14 @@ Installer les filtres près de l'ESP32, utiliser une paire torsadée par contact
 Ces variantes sont des propositions calculées, non qualifiées sur le matériel réel. La durée minimale des impulsions et les caractéristiques exactes des condensateurs doivent être vérifiées. Aucune modification du firmware nécessaire pour les trois variantes passives.
 
 Ancien montage 10 kΩ / 1 kΩ / 4,7 µF, conservé pour référence : [PDF](docs/cablage/Antirebond-GIOANOLA.pdf) · [PNG](docs/cablage/Antirebond-GIOANOLA.png). Ces dessins ne représentent pas les nouvelles variantes.
+
+## V1.6.3 · Index locaux autonomes
+
+Le PCNT et le journal local continuent sans MQTT. L'accueil utilise immédiatement l'index RTC, FRAM ou Flash disponible, sans attendre la lecture du broker. Une base non encore rapprochée est affichée comme provisoire; si aucune base n'est disponible, le cumul est explicitement inconnu et les impulsions locales sont visibles. Aucun faux zéro. La publication MQTT reste protégée tant que la comparaison des retained n'est pas achevée, pour ne jamais écraser une base distante plus récente. La session secondaire est lue par étapes coopératives (une trame par passage; connexion bornée à 3 s, délai socket 350 ms, fenêtre de scan 20 s), sans thread. Une connexion lente peut encore retarder brièvement le service HTTP.
+
+Avec RTC, sauvegarde de l'enregistrement J6 CRC16 dans deux fichiers alternés pulse-index-0.bin et pulse-index-1.bin toutes les 5 minutes, uniquement si modifié, et lors de la première validation d'index, avant effacement retained d'une voie désactivée et avant OTA. Vérification après écriture; l'autre copie reste intacte. Récupération du dernier enregistrement valide par séquence, sans addition RTC + Flash. La comparaison MQTT utilise la base sauvegardée et ajoute les impulsions locales une seule fois; elle est sauvegardée en Flash avant republication, pour protéger contre une coupure entre rapprochement et MQTT. En cas d'échec Flash à cette étape, la publication des index est différée. FRAM reste le support durable par impulsion. Aucun changement de topics, de config.py ni du lanceur OTA. En cas de coupure simultanée MQTT et alimentation, les impulsions non sauvegardées depuis le dernier checkpoint Flash peuvent être perdues; Flash toutes les 5 min n'est pas une garantie de conservation à chaque litre. Une sauvegarde antérieure à l'installation ne peut pas être reconstituée sans index local ou MQTT.
+
+La maintenance accepte une base locale non endommagée même sans rapprochement MQTT, si MQTT est connecté et la sauvegarde Flash est saine; le transfert OTA de l'ancienne V1.6.2 reste soumis à son ancien verrou. L'index affiché peut être corrigé à la hausse au rapprochement; une base inconnue nécessite récupération distante ou saisie explicite après absence confirmée. Diagnostic /state.journal: local_mask, publish_mask, local_source, flash_valid, flash_pending, flash_error, flash_writes, flash_interval_s. Pas d'alerte "Attente MQTT" sur l'accueil.
 
 ## V1.6.2 · Robustesse et voies désactivées
 

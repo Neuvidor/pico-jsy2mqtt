@@ -15,8 +15,15 @@ def required_mask(rows=None):
 
 def ready_for(mqtt, journal, rows=None):
     mask = required_mask(rows)
-    return bool(mqtt and journal is not None and not journal.fault
-                and journal.checked & mask == mask)
+    if not mqtt or journal is None or journal.fault:
+        return False
+    known = journal.checked
+    if getattr(journal, "local_enabled", False) is True:
+        if journal.flash_pending or journal.flash_error:
+            return False
+        if not journal.damaged:
+            known = journal.local_mask
+    return bool(known & mask == mask)
 
 
 class Manager:
@@ -114,7 +121,7 @@ class Manager:
             return {}
         if op in ("install", "rollback", "restart"):
             if not ready_for(mqtt, journal, rows):
-                raise ValueError("MQTT et index des voies actives validés requis")
+                raise ValueError("MQTT et base locale ou restaurée des voies actives requis")
             if op == "install":
                 self.require_token(request)
                 if self.phase != "verified":

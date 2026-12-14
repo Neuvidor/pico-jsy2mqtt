@@ -1,4 +1,4 @@
-"""Journal de quatre index. Trois emplacements fixes, sans écriture flash."""
+"""Journal RTC/FRAM par impulsion, sauvegarde Flash locale alternée."""
 import struct
 import os
 
@@ -7,6 +7,9 @@ FULL = 15
 
 SLOT = 90  # signature, masques, séquence, bases, deltas, identifiant, CRC16
 EMPTY = bytes(SLOT * 3)
+FLASH_INTERVAL_MS = 300000
+FLASH_RETRY_MS = 5000
+FLASH_PREFIX = "pulse-index"
 
 
 class RTCStorage:
@@ -77,6 +80,63 @@ def decode(record):
     return data[0], data[1:5], data[5:], record[2], record[3], record[72:88]
 
 
+def newer_seq(a, b):
+    return 0 < ((a-b) & 0xffffffff) < 0x80000000
+
+
+def latest_record(image):
+    best = None
+    for i in range(3):
+        record = image[i*SLOT:(i+1)*SLOT]
+        entry = decode(record)
+        if entry and (best is None or newer_seq(entry[0], decode(best)[0])):
+            best = record
+    return best
+
+
+class FlashBackup:
+    """Deux fichiers alternés. Une écriture interrompue garde l'autre copie."""
+    def __init__(self, prefix=FLASH_PREFIX):
+        self.prefix = prefix
+        self.record = None
+        self.slot = None
+        self.damaged = False
+        for i in range(2):
+            try:
+                with open(self.path(i), "rb") as stream:
+                    record = stream.read(SLOT+1)
+            except OSError as error:
+                if error.args[0] != 2:
+                    self.damaged = True
+                continue
+            entry = decode(record)
+            if entry is None:
+                self.damaged = True
+                continue
+            if self.record is None or newer_seq(entry[0], decode(self.record)[0]):
+                self.record, self.slot = record, i
+
+    def path(self, slot):
+        return self.prefix + "-%d.bin" % slot
+
+    def write(self, record):
+        if not decode(record):
+            raise ValueError("Sauvegarde Flash invalide")
+        if record == self.record:
+            return False
+        slot = 0 if self.slot is None else 1-self.slot
+        with open(self.path(slot), "wb") as stream:
+            if stream.write(record) != len(record):
+                raise OSError("Écriture Flash incomplète")
+        if hasattr(os, "sync"):
+            os.sync()
+        with open(self.path(slot), "rb") as stream:
+            if stream.read(SLOT+1) != record:
+                raise OSError("Sauvegarde Flash non confirmée")
+        self.record, self.slot = record, slot
+        return True
+
+
 def marker_exists():
     try:
         os.stat(MARKER)
@@ -131,6 +191,66 @@ class Journal:
         self.protected = bool(self.mask or self.damaged or getattr(backend, "truncated", False))
         self.marked = False
         self.busy = False
+        self.local_enabled = False
+        self.flash = None
+        self.flash_pending = False
+        self.flash_error = ""
+        self.flash_at = None
+        self.flash_attempt = None
+        self.flash_writes = 0
+        self.local_source = "local"
+
+    @property
+    def publish_mask(self):
+        return 0 if self.flash_pending else self.checked
+
+    @property
+    def local_mask(self):
+        return self.mask
+
+    def enable_local(self, flash=None, source="local"):
+        self.local_enabled = True
+        self.flash = flash
+        self.local_source = source
+        if flash is not None:
+            self.protected = self.protected or flash.damaged or flash.record is not None
+            self.flash_pending = bool(self.mask and flash.record is None)
+        return self
+
+    def flash_tick(self, now, force=False):
+        if self.flash is None:
+            return True
+        import time
+        due = self.flash_at is None or time.ticks_diff(now, self.flash_at) >= FLASH_INTERVAL_MS
+        if not (force or self.flash_pending or due):
+            return True
+        if self.flash_error and self.flash_attempt is not None and time.ticks_diff(now, self.flash_attempt) < FLASH_RETRY_MS:
+            return False
+        self.flash_attempt = now
+        if self.busy:
+            return False
+        # Appel exclusivement depuis la boucle principale, jamais depuis une IRQ.
+        self.checkpoint()
+        if self.fault:
+            self.flash_error = "Journal local non confirmé"
+            return False
+        try:
+            record = latest_record(self.backend.read())
+            if record is None:
+                if self.mask or any(self.saved):
+                    raise OSError("Journal local absent")
+            else:
+                if decode(record)[0] != self.seq:
+                    raise OSError("Séquence locale incohérente")
+                if self.flash.write(record):
+                    self.flash_writes += 1
+            self.flash_at = now
+            self.flash_error = ""
+            self.flash_pending = False
+            return True
+        except (OSError, ValueError, MemoryError) as error:
+            self.flash_error = type(error).__name__
+            return False
 
     @property
     def ready(self):
@@ -189,7 +309,12 @@ class Journal:
         return dict(states=self.notes, damaged=self.damaged, fault=self.fault,
                     seq=self.seq, checked=self.checked, previous=self.previous_checked,
                     pending=[0 if self.checked & (1<<i) else self.saved[i]-self.start[i]
-                             for i in range(4)])
+                             for i in range(4)],
+                    local_mask=self.local_mask, publish_mask=self.publish_mask,
+                    local_source=self.local_source,
+                    flash_valid=self.flash is not None and self.flash.record is not None,
+                    flash_pending=self.flash_pending, flash_error=self.flash_error,
+                    flash_writes=self.flash_writes, flash_interval_s=FLASH_INTERVAL_MS//1000)
 
     def revision(self, i, count):
         # La même valeur est rejouée avec le même numéro après perte du PUBACK.
@@ -243,6 +368,10 @@ class Journal:
                     self.operations[i] = operation
                     self.notes[i] = "Base locale" if counts[i] is None else "Index vérifié"
             self.checked = checked
+            # Avant toute première republication, rendre durable le rapprochement
+            # pour ne pas additionner deux fois les deltas après une coupure secteur.
+            if self.flash is not None:
+                self.flash_pending = True
             self.protected = True
         except Exception:
             self.fault = True
@@ -295,16 +424,33 @@ class Journal:
         self.timer.init(period=250, mode=Timer.PERIODIC, callback=self.checkpoint)
         self.checkpoint()
 
+def local_rtc(backend, flash=None):
+    if flash is None:
+        flash = FlashBackup()
+    rtc = latest_record(backend.read())
+    record = flash.record
+    source = "rtc"
+    if record is not None and (rtc is None or newer_seq(decode(record)[0], decode(rtc)[0])):
+        # Même format J6 et même séquence: choisir un instantané complet,
+        # ne jamais additionner les deux journaux.
+        backend.write_slot(0, record)
+        if backend.read()[:SLOT] != record:
+            raise OSError("Restauration Flash vers RTC non confirmée")
+        source = "flash"
+    journal = Journal(backend)
+    return journal.enable_local(flash, source)
+
+
 def startup_journal(kind, address):
     if kind == "rtc":
-        return Journal(storage(kind, address))
+        return local_rtc(storage(kind, address))
     if kind != "fram":
         raise ValueError("Support inconnu")
     try:
         fram = Journal(storage("fram", address))
     except OSError:
         print("FRAM inaccessible, utilisation de la RTC")
-        return Journal(storage("rtc", address))
+        return local_rtc(storage("rtc", address))
     rtc = Journal(storage("rtc", address))
     # Les index absolus sont monotones. Deux deltas ne doivent pas être sommés.
     if rtc.mask or any(rtc.saved):
@@ -317,4 +463,4 @@ def startup_journal(kind, address):
         fram.start = bases
         fram.save(tuple(merged), fram.mask | rtc.mask, force=True, checked=0)
         fram.protected = fram.protected or rtc.protected
-    return fram
+    return fram.enable_local(source="fram")

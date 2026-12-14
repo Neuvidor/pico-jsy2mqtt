@@ -6,7 +6,7 @@ from umqtt.simple import MQTTClient
 from modbus_lib import ModbusJSY
 from config import *
 
-PROJECT_VERSION = "1.6.2"
+PROJECT_VERSION = "1.6.3"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 DEBUG_MQTT = globals().get("DEBUG_MQTT", False)
@@ -156,6 +156,10 @@ def clear_disabled_pulses(client, rows, cache, journal):
         if row["enabled"]:
             cache.pop(marker, None)
         elif marker not in cache and (journal is None or journal.checked & (1<<i)):
+            # Avant effacement, sauvegarder l’index local dans un support durable.
+            if journal is not None and getattr(journal, "local_enabled", False) is True:
+                if not journal.flash_tick(time.ticks_ms(), force=True):
+                    continue
             # Ne jamais détruire la seule source d'un index non encore restauré.
             # Effacer aussi les alias historiques que restore pourrait relire.
             for field in ("status", "name", "factor", "unit"):
@@ -281,9 +285,15 @@ def check_ping(client):
         raise OSError("PINGRESP absent ou invalide")
 
 
-def snapshot_counters(data, counters, journal):
+def snapshot_counters(data, counters, journal, local=False):
+    if journal is None:
+        mask = 15
+    elif getattr(journal, "local_enabled", False) is True:
+        mask = journal.local_mask if local else journal.publish_mask
+    else:
+        mask = journal.checked
     for i, counter in enumerate(counters):
-        if journal is None or journal.checked & (1 << i):
+        if mask & (1 << i):
             counter.snapshot(data)
 
 
@@ -360,12 +370,19 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
     failures = 0
     last_values = {}
     metadata_cache = {}
+    local = journal is not None and getattr(journal, "local_enabled", False) is True
+    recovery = None
     while True:
         if health:
             health.progress()
             health.step("wifi")
         ota_boot.deadline()
+        if local:
+            journal.flash_tick(time.ticks_ms())
         if not wlan.isconnected():
+            if recovery is not None:
+                recovery.close()
+                recovery = None
             if manager is not None:
                 manager.abort_pending("Wi-Fi interrompu : action OTA annulée")
             close_client(client)
@@ -407,19 +424,44 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
             started = time.ticks_ms()
             current_rows = getattr(web, "meter_rows", None) if web else (meter_rows or meter_metadata_rows)
             needed = required_mask(current_rows)
-            if journal is not None and journal.needs_check and (last_attempt is None or journal.checked & needed != needed):
+            if recovery is not None:
+                if health:
+                    health.step("restore")
+                if recovery.step():
+                    recovery = None
+                    last_attempt = time.ticks_ms()
+            elif journal is not None and journal.needs_check and (last_attempt is None or journal.checked & needed != needed):
                 if last_attempt is None or time.ticks_diff(started, last_attempt) >= 30000:
                     if health:
                         health.step("restore")
-                    from restore import recover
                     last_attempt = started
-                    recover(mqtt_client("-restore"), MQTT_TOPIC_BASE, journal, PROJECT_VERSION)
+                    if local:
+                        from restore import Recovery
+                        # La socket secondaire est lue par étapes, entre deux
+                        # acquisitions. Pas de thread ni d'attente de tous les retained.
+                        recovery = Recovery(mqtt_client("-restore"), MQTT_TOPIC_BASE, journal, PROJECT_VERSION)
+                        if recovery.step():
+                            recovery = None
+                            last_attempt = time.ticks_ms()
+                    else:
+                        from restore import recover
+                        recover(mqtt_client("-restore"), MQTT_TOPIC_BASE, journal, PROJECT_VERSION)
+            if local:
+                journal.flash_tick(time.ticks_ms())
             if health:
                 health.step("modbus")
             data = modbus.read_data() or {}
             valid = bool(data)
+            if web and local:
+                if health:
+                    health.step("http")
+                view = data.copy()
+                snapshot_counters(view, counters, journal, local=True)
+                web.poll(view, True, last_values)
+                del view
+                journal.flash_tick(time.ticks_ms())
             snapshot_counters(data, counters, journal)
-            if web:
+            if web and not local:
                 if health:
                     health.step("http")
                 web.poll(data, True, last_values)
@@ -469,13 +511,14 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                     js_online = True
                 if journal is not None:
                     enabled_mask = sum(1<<i for i,row in enumerate(pulse_rows) if row["enabled"]) if pulse_rows else 15
-                    current_status = (journal.checked & enabled_mask, enabled_mask)
+                    publish_mask = journal.publish_mask if local else journal.checked
+                    current_status = (publish_mask & enabled_mask, enabled_mask)
                     if pulse_status != current_status:
                         for i in range(4):
                             bit = 1 << i
                             if enabled_mask & bit and (pulse_status is None or (pulse_status[0] ^ current_status[0]) & bit):
                                 retained(client, "pulse/%d/status" % (i+1),
-                                         b"online" if journal.checked & bit else b"offline")
+                                         b"online" if publish_mask & bit else b"offline")
                         aggregate = current_status[0] == enabled_mask
                         if pulse_status is None or (pulse_status[0] == pulse_status[1]) != aggregate:
                             retained(client, "pulse/status", b"online" if aggregate else b"offline")
@@ -495,6 +538,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                     else:
                         def flush():
                             journal.checkpoint()
+                            if local and not journal.flash_tick(time.ticks_ms(), force=True):
+                                raise OSError("Sauvegarde Flash non confirmée")
                             if journal.fault or journal.busy:
                                 raise OSError("Journal non confirmé")
                             final = {}
@@ -514,6 +559,9 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                     health.error = "MQTT OSError"
                 if journal is not None:
                     journal.absent = 0
+                if recovery is not None:
+                    recovery.close()
+                    recovery = None
                 print("Session MQTT interrompue", error)
                 close_client(client)
                 client = None
@@ -536,7 +584,9 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None):
                     if not wlan.isconnected():
                         break
                     raw = modbus.read_data() or {}
-                    snapshot_counters(raw, counters, journal)
+                    if local:
+                        journal.flash_tick(time.ticks_ms())
+                    snapshot_counters(raw, counters, journal, local=local)
                     web.poll(raw, False, last_values)
                     time.sleep_ms(500)
             else:
