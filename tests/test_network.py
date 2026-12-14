@@ -45,7 +45,7 @@ wlan = scenario([sample, sample, Done()], [first, second],
                 [True, False, False, True, True, True])
 wlan.connect.assert_called_once()
 for connection in (first, second):
-    connection.publish.assert_any_call(b"JSY-MK-194G/system/version", b"1.6.7", retain=True)
+    connection.publish.assert_any_call(b"JSY-MK-194G/system/version", b"1.6.8", retain=True)
     connection.publish.assert_any_call(b"JSY-MK-194G/system/git_blob", app["MAIN_BLOB"].encode(), retain=True)
 first.sock.close.assert_called_once()
 assert first.publish.call_count == second.publish.call_count == 19
@@ -96,8 +96,10 @@ print("OK - reprise réseau avec index, même sans JSY")
 metadata_error = Mock()
 clock.ticks_diff.return_value = 0
 metadata_error.publish.side_effect = [OSError(), None, None, None, None, None, None]
-scenario([{"frequency": 50}, Done()], [metadata_error])
-metadata_error.publish.assert_any_call(b"JSY-MK-194G/electricity/frequency", b"50", retain=True)
+reconnected = Mock()
+scenario([{"frequency": 50}, Done()], [metadata_error, reconnected])
+assert metadata_error.publish.call_count == 1
+reconnected.publish.assert_any_call(b"JSY-MK-194G/electricity/frequency", b"50", retain=True)
 print("OK - reconnexion, version MQTT retenue et échec de publication simulé")
 
 client = wire(Mock())

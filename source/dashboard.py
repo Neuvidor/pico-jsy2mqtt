@@ -8,64 +8,71 @@ import time
 import binascii
 
 
-class HttpSocket:
-    """Délai total indépendant du nombre de recv/send et écritures partielles."""
-    def __init__(self, raw, now, elapsed, budget=2000):
-        import select
-        self.raw, self.now, self.elapsed = raw, now, elapsed
-        self.start, self.budget = now(), budget
-        self.sent = 0
-        self.poller = select.poll()
-        raw.setblocking(False)
-        self.poller.register(raw, 0)
+class HttpStream:
+    """Un seul client en cours. Un recv ou send au plus par passage."""
+    def __init__(self, client, start):
+        self.client = client
+        self.start = start
+        self.data = b""
+        self.total = None
+        self.queue = []
+        self.page = None
+        self.offset = 0
+        self.sending = False
+        client.setblocking(False)
 
-    def wait(self, flags):
-        import select
-        self.poller.modify(self.raw, flags)
-        while self.elapsed(self.now(), self.start) < self.budget:
-            ready = self.poller.poll(0)
-            if ready:
-                ev = ready[0][1]
-                if ev & flags:
-                    return
-                if ev & (getattr(select, "POLLERR", 8)|getattr(select, "POLLHUP", 16)|getattr(select, "POLLNVAL", 32)):
-                    raise OSError("HTTP socket fermée")
-            time.sleep_ms(5)
-        raise OSError(110)
+    def receive(self):
+        chunk = self.client.recv(512)
+        if chunk is None:
+            return False
+        if not chunk:
+            raise OSError("HTTP fermé")
+        self.data += chunk
+        if self.total is None:
+            split = self.data.find(b"\r\n\r\n")
+            if split < 0:
+                if len(self.data) >= 4096:
+                    raise ValueError("En-tête trop long")
+                return False
+            if split+4 > 4096:
+                raise ValueError("En-tête trop long")
+            length = 0
+            for line in self.data[:split].split(b"\r\n")[1:]:
+                key,value = line.split(b":",1)
+                if key.lower() == b"content-length":
+                    length = int(value.strip())
+            if not 0 <= length <= 1536:
+                raise ValueError("Corps trop long")
+            self.total = split+4+length
+        return len(self.data) >= self.total
 
-    def recv(self, size):
-        import select
-        from restore import would_block
-        while True:
-            self.wait(select.POLLIN)
-            try:
-                data = self.raw.recv(size)
-                if data is not None:
-                    return data
-            except OSError as error:
-                if not would_block(error):
-                    raise
+    def recv(self, n):
+        block, self.data = self.data[:n], self.data[n:]
+        return block
 
     def write(self, data):
-        import select
-        from restore import would_block
-        pos = 0
-        view = memoryview(data)
-        while pos < len(view):
-            self.wait(select.POLLOUT)
-            try:
-                n = self.raw.send(view[pos:])
-            except OSError as error:
-                if would_block(error):
-                    continue
-                raise
-            if n is None:
-                continue
-            if n <= 0:
-                raise OSError("HTTP socket fermée")
-            pos += n
-            self.sent += n
-        return pos
+        self.queue.append(data)
+        return len(data)
+
+    def send(self):
+        if not self.queue and self.page is not None:
+            block = self.page.read(1024)
+            if not block:
+                return True
+            self.queue.append(block)
+        if not self.queue:
+            return True
+        buf = self.queue[0]
+        n = self.client.send(memoryview(buf)[self.offset:self.offset+1024])
+        if n is None:
+            return False
+        if n <= 0:
+            raise OSError("HTTP écriture")
+        self.offset += n
+        if self.offset == len(buf):
+            self.queue.pop(0)
+            self.offset = 0
+        return not self.queue and self.page is None
 
 
 class DeferredOTA:
@@ -114,7 +121,9 @@ class Dashboard:
         self.login_at = 0
         self.sync_pending = False
         self.health = None
-        self.bounded = True
+        self.stream = None
+        self.counters = ()
+        self.modbus = None
         self.ota = DeferredOTA(version) if version else None
         self.storage = storage
         self.server = socket.socket()
@@ -123,41 +132,59 @@ class Dashboard:
         self.server.listen(2)
         self.server.setblocking(False)
 
-    def poll(self, raw, mqtt, cache):
-        try:
-            client, _ = self.server.accept()
-        except OSError:
+    def close_stream(self):
+        stream = self.stream
+        if stream is None:
             return
-        health = getattr(self, "health", None)
-        started = self.now() if health is not None else 0
-        if health is not None:
-            health.http_begin()
-        stream = client
-        try:
-            if getattr(self, "bounded", False):
-                stream = HttpSocket(client, self.now, self.elapsed)
-            else:
-                client.settimeout(0.35)
-            self.handle(stream, raw, mqtt, cache)
-        except (OSError, ValueError, TypeError, KeyError, IndexError, MemoryError) as error:
-            if health is not None:
-                health.http_fault(error)
-            if isinstance(error, MemoryError):
-                import gc
-                gc.collect()
+        self.stream = None
+        for obj in (stream.page, stream.client):
+            if obj is not None:
+                try:
+                    obj.close()
+                except OSError:
+                    pass
+        if self.health:
+            self.health.http_end(max(0, self.elapsed(self.now(), stream.start)))
+
+    def poll(self, raw, mqtt, cache):
+        from restore import would_block
+        if self.stream is None:
             try:
-                # Ne jamais ajouter une seconde réponse après un début d'envoi.
-                if not isinstance(stream, HttpSocket) or not stream.sent:
-                    self.reply(stream, "400 Bad Request", b"{}")
-            except (OSError, MemoryError):
-                pass
-        finally:
-            try:
-                client.close()
+                client, _ = self.server.accept()
             except OSError:
-                pass
-            if health is not None:
-                health.http_end(max(0, self.elapsed(self.now(), started)))
+                return
+            try:
+                self.stream = HttpStream(client, self.now())
+            except (OSError, MemoryError):
+                client.close()
+                return
+            if self.health:
+                self.health.http_begin()
+        s = self.stream
+        try:
+            if self.elapsed(self.now(), s.start) >= 2000:
+                raise OSError(110)
+            if s.sending:
+                if s.send():
+                    self.close_stream()
+            elif s.receive():
+                s.sending = True
+                self.handle(s, raw, mqtt, cache)
+                s.data = b""
+        except (OSError, ValueError, TypeError, KeyError, IndexError, MemoryError) as error:
+            if isinstance(error,OSError) and would_block(error):
+                return
+            if self.health:
+                self.health.http_fault(error)
+                if s.sending:
+                    self.health.http_write_errors += 1
+            if not s.queue and not s.offset and s.page is None and isinstance(error, (ValueError,TypeError,KeyError,IndexError)):
+                s.sending = True
+                self.reply(s, "400 Bad Request", b"{}")
+                return
+            if self.ota and self.ota.action:
+                self.ota.abort_pending("Réponse HTTP interrompue")
+            self.close_stream()
 
     def write(self, client, data):
         result = client.write(data)
@@ -236,6 +263,9 @@ class Dashboard:
                 if health is not None:
                     health.http_last_status = 200
                 self.write(client, ("HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Length: "+str(os.stat("index.html")[6])+"\r\nConnection: close\r\n\r\n").encode())
+                if isinstance(client, HttpStream):
+                    client.page = open("index.html", "rb")
+                    return
                 while True:
                     block = page.read(1024)
                     if not block:
@@ -246,10 +276,17 @@ class Dashboard:
             if health is None:
                 return self.reply(client, "503 Service Unavailable", b"{}")
             result = health.details()
+            if getattr(self,"modbus",None):
+                result["uart"] = self.modbus.diagnostics()
             if self.journal:
                 result["journal"] = self.journal.diagnostics()
             return self.reply(client, "200 OK", json.dumps(result).encode())
         if method == b"GET" and path == b"/state":
+            if getattr(self, "counters", ()):
+                raw = raw.copy()
+                for i,c in enumerate(self.counters):
+                    if self.journal.local_mask & (1<<i):
+                        c.snapshot(raw)
             result = dict(rows=self.rows, data=channels.apply(raw, self.rows),
                           mqtt=mqtt, storage=self.storage, version=self.version,
                           authenticated=self.authorized(headers) if hasattr(self, "key") else False,

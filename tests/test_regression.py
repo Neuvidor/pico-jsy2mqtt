@@ -61,7 +61,7 @@ def test_reconcile():
     j.counters[2].hw.value.return_value = 2
     # Une révision a été acquittée juste avant la perte de la session.
     responses = ACK+frame(1, 38)+frame(2, "err")+frame(3, 1250)+revision(3, 1251)+probe+pong
-    restore.recover(reader(responses), "JSY-MK-194G", j, "1.6.7")
+    restore.recover(reader(responses), "JSY-MK-194G", j, "1.6.8")
     assert j.checked == 13 and j.saved == (42,5,1253,9)
     assert j.revision(2, 1253) == 8
     assert j.revision(2, 1253) == 8

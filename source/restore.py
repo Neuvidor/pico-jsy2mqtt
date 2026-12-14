@@ -56,6 +56,8 @@ class CoopSocket:
         if time.ticks_diff(time.ticks_ms(), start) >= budget:
             raise OSError(110)
         self.service()
+        if time.ticks_diff(time.ticks_ms(), start) >= budget:
+            raise OSError(110)
 
     def _wait(self, flags, start, budget):
         import select

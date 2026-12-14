@@ -18,6 +18,7 @@ clock.ticks_diff.side_effect = lambda a, b: a-b
 lib.time = clock
 uart = Mock()
 bus = lib.ModbusJSY(uart)
+bus.hold_ms = 400  # horloge simulée accélérée
 chunks = []
 uart.any.side_effect = lambda: len(chunks[0]) if chunks else 0
 uart.read.side_effect = lambda n: chunks.pop(0)

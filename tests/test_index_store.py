@@ -56,11 +56,13 @@ with patch.dict(sys.modules, {"machine": machine}):
             counter.base += 1
             handler(counter.pin)
             handler(counter.pin)
+            first.service(0)
     assert rtc.writes == 12
     second = boot()
     assert tuple(c.count() for c in second.counters) == (1, 2, 3, 4)
     second.counters[0].base += 1
     second.timer.init.call_args.kwargs["callback"](None)
+    second.service(250)
     assert boot().saved == (2, 2, 3, 4)
     machine.I2C.assert_not_called()
     # Corruption de la dernière copie puis de la précédente.

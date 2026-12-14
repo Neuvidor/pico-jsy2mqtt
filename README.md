@@ -1,6 +1,21 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.6.7 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.6.8 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
+
+## V1.6.8 · JSY, sauvegardes et serveur Web coopératifs
+
+[Archive USB précompilée pour MicroPython 1.27](dist/JSY-1.6.8-USB.zip). Depuis une carte déjà configurée en V1.6.7, relever les index et suspendre les écoulements pendant le transfert. Conserver boot.py, config.py, les réglages, les index et la NVS. Extraire le ZIP puis copier les dix fichiers applicatifs et le dossier mpy168 à la racine. Terminer par ota_boot.py et main.py. Ne pas formater la carte. Vérifier BOOT import app mpy après le redémarrage. L'ancien dossier mpy167 peut rester en place. L'OTA seule installe les sources et ne met pas à jour le lanceur USB ni les modules précompilés.
+
+- La liaison JSY fonctionne par étapes. Le pilote lit au plus 96 octets par passage. Il utilise le dernier réglage mémorisé ou, à défaut, 4 800 bauds et l'adresse 1. Après 30 s d'échecs continus il reprend le balayage. Deux réponses valides consécutives permettent la mémorisation. Les messages répétés à chaque réponse absente sont supprimés.
+- Les signaux GPIO et Timer demandent une sauvegarde dans la boucle coopérative. Le PCNT continue de compter. Une variation isolée déclenche le traitement au passage suivant. Les fronts rapprochés peuvent être regroupés dans un cumul. Une perte d'alimentation avant le commit reste susceptible de perdre les impulsions encore en attente. Le contrôle de séquence sans changement n'effectue plus de CRC. Les enregistrements restent contrôlés au chargement et à l'écriture.
+- Le serveur HTTP traite un client à la fois, par fragments de 512 octets en réception et 1 024 en émission. Délai total de 2 s. Les transferts de la page HTML utilisent un fichier ouvert par requête et une lecture progressive. Le JSON et les opérations sur les fichiers restent synchrones.
+- Le budget cumulé MQTT de 8 s déduit le temps des services locaux appelés depuis les attentes réseau, avec une limite globale de 12 s vérifiée à chaque rappel. Les délais propres aux sockets restent en temps réel. Une erreur pendant la publication de la version ferme la session. Ces limites ne garantissent pas la durée maximale d'un cycle du programme.
+
+### Contrôle après installation
+
+Dans /diagnostics, examiner uart.requests, valid, timeouts, crc_errors, incomplete, exceptions, io_errors, rx_bytes, last_ms, mean_ms et max_ms. Les durées UART portent sur les réponses valides. Une absence de réponse ne se confond pas avec un CRC invalide. Les durées stages.http et stages.modbus mesurent des passages du service. http.max_ms porte sur une requête complète. Comparer les erreurs MQTT, la RAM après collecte et les index avec les relevés de départ sur une durée comparable.
+
+Pour reconstruire depuis la racine avec mpy-cross 1.27.0, exécuter python tools/build_mpy168.py. Le test tests/test_service168.py combine une horloge simulée, des sockets locales, un JSY muet, une impulsion et une requête HTTP fragmentée. Les chronométrages sur HW-394 restent à mesurer.
 
 ## V1.6.7 · Démarrage sur ESP32-WROOM-32D
 
@@ -480,9 +495,9 @@ Utiliser uniquement des signaux 3,3 V côté ESP32. Vérifier l’alimentation e
 
 Une seule carte JSY sur la liaison. Détection par lecture seule des 14 registres à partir de 0x0048 ([manuel §4.4.1](https://mathieu.carbou.me/MycilaJSY/JSY-MK-194G.pdf)). La première réponse valide fournit les mesures. Pas de contrôle du modèle si un autre appareil utilise le même format.
 
-- Un essai par cycle MQTT actif, en commençant à 9600 bauds. Le délai de réponse inclut 100 ms de marge et la transmission de 69 octets en 8N1.
+- Essais indépendants des publications MQTT, priorité au réglage mémorisé ou à 4 800 bauds ID 1. Le délai de réponse inclut 150 ms de marge et la transmission de 69 octets en 8N1.
 - Purge avant émission, assemblage des fragments, contrôle de l’adresse, de la fonction 03, de la longueur et du CRC16. Une erreur ne produit aucune mesure. Les anciennes valeurs peuvent rester affichées dans Home Assistant.
-- Après trois lectures consécutives sans trame valide, reprise automatique de la recherche. Une erreur UART déclenche directement la redétection. DEBUG affiche les diagnostics.
+- Après 30 secondes sans réponse sur la voie sélectionnée, reprise automatique de la recherche. DEBUG affiche les diagnostics.
 - Sur banc, simuler une interruption de la liaison série en conditions sûres et vérifier la reprise sans redémarrage. Comparer les relevés des deux voies à ceux du Pico.
 
 ## Supervision Wi-Fi et MQTT

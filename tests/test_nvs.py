@@ -72,7 +72,7 @@ def main():
             # 10000 contrôles sans changement : aucun commit supplémentaire.
             for i in range(10000):
                 clock[0]+=250
-                j.checkpoint(object())
+                j.request_checkpoint(object()); j.service(clock[0])
             assert nvs.commits==before
             # 1000 fronts successifs répartis sur quatre voies.
             expected=list(j.saved)
@@ -81,7 +81,7 @@ def main():
                 clock[0]+=300
                 j.counters[k].hw.value.return_value+=1
                 expected[k]+=1
-                j.checkpoint(object())
+                j.request_checkpoint(object()); j.service(clock[0])
                 assert j.saved==tuple(expected)
                 assert store.decode(j.flash.record)[0]==j.seq
                 assert not j.diagnostics()["nonvolatile_pending"]
@@ -95,30 +95,30 @@ def main():
             j.flash.nvs.fail_commit=True
             j.counters[0].hw.value.return_value+=1
             expected[0]+=1
-            j.checkpoint(object())
+            j.request_checkpoint(object()); j.service(clock[0])
             assert j.flash_error=="OSError" and j.diagnostics()["nonvolatile_pending"]
             before=j.flash.nvs.commits
             j.flash.nvs.fail_commit=False
             clock[0]+=249
-            j.checkpoint(object())
+            j.request_checkpoint(object()); j.service(clock[0])
             assert j.flash.nvs.commits==before
             clock[0]+=1
-            j.checkpoint(object())
+            j.request_checkpoint(object()); j.service(clock[0])
             assert j.flash.nvs.commits==before+1 and not j.flash_error
             assert j.saved==tuple(expected)
             # Impulsion pendant commit: pas de réentrance; Timer rattrape.
             def during():
                 j.counters[1].hw.value.return_value+=1
-                j.checkpoint(object())
+                j.request_checkpoint(object())
             j.flash.nvs.on_commit=during
             j.counters[0].hw.value.return_value+=1
             expected[0]+=1
             expected[1]+=1
             clock[0]+=250
-            j.checkpoint(object())
+            j.request_checkpoint(object()); j.service(clock[0])
             j.flash.nvs.on_commit=None
             clock[0]+=250
-            j.checkpoint(object())
+            j.request_checkpoint(object()); j.service(clock[0])
             assert j.saved==tuple(expected)
             assert not j.diagnostics()["nonvolatile_pending"]
             # Sauvegarde compatible avant OTA; fichier mis à jour hors routine.

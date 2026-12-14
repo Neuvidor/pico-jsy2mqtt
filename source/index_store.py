@@ -126,6 +126,16 @@ class FlashBackup:
             if self.record is None or newer_seq(entry[0], decode(self.record)[0]):
                 self.record, self.slot = record, i
 
+    @property
+    def sequence(self):
+        # record est immuable et validé au chargement ou après relecture.
+        if self.record is None:
+            return None
+        if self.record is not getattr(self, "_seq_record", None):
+            self._sequence = struct.unpack("<I", self.record[4:8])[0]
+            self._seq_record = self.record
+        return self._sequence
+
     def path(self, slot):
         return self.prefix + "-%d.bin" % slot
 
@@ -275,6 +285,7 @@ class Journal:
         self.flash_attempt = None
         self.flash_writes = 0
         self.persist_busy = False
+        self.requested = False
         self.persist_calls = self.persist_errors = 0
         self.persist_last_ms = self.persist_max_ms = 0
         self.storage_warning = ""
@@ -305,7 +316,7 @@ class Journal:
             return False
         immediate = self.flash.per_pulse
         record = self.flash.record
-        dirty = (record is None and (self.seq != 0 or self.mask or any(self.saved))) or (record is not None and decode(record)[0] != self.seq)
+        dirty = (record is None and (self.seq != 0 or self.mask or any(self.saved))) or (record is not None and self.flash.sequence != self.seq)
         due = dirty if immediate else self.flash_at is None or time.ticks_diff(now, self.flash_at) >= FLASH_INTERVAL_MS
         if not (force or self.flash_pending or due):
             return True
@@ -429,8 +440,8 @@ class Journal:
                     flash_writes=self.flash_writes,
                     flash_interval_s=0.25 if self.flash is not None and self.flash.per_pulse else FLASH_INTERVAL_MS//1000,
                     nonvolatile_mode=self.flash.mode if self.flash is not None else "fram" if self.local_enabled else "none",
-                    nonvolatile_seq=decode(self.flash.record)[0] if self.flash is not None and self.flash.record is not None else self.seq if self.flash is None and self.local_enabled else None,
-                    nonvolatile_pending=bool(self.flash_pending or (self.flash is not None and (self.flash.record is None and (self.mask or any(self.saved)) or self.flash.record is not None and decode(self.flash.record)[0] != self.seq))),
+                    nonvolatile_seq=self.flash.sequence if self.flash is not None and self.flash.record is not None else self.seq if self.flash is None and self.local_enabled else None,
+                    nonvolatile_pending=bool(self.flash_pending or (self.flash is not None and (self.flash.record is None and (self.mask or any(self.saved)) or self.flash.record is not None and self.flash.sequence != self.seq))),
                     storage_warning=self.storage_warning,
                     persist_calls=self.persist_calls, persist_errors=self.persist_errors,
                     persist_last_ms=self.persist_last_ms, persist_max_ms=self.persist_max_ms)
@@ -527,12 +538,16 @@ class Journal:
             print("Sauvegarde des index à réessayer", type(error).__name__)
         finally:
             self.busy = False
-        # ESP32: callbacks Pin/Timer soft, jamais de commit en IRQ dure.
-        # Si plusieurs fronts arrivent pendant un commit, le PCNT les conserve
-        # et le timer 250 ms rattrape le dernier index au prochain passage.
-        if event is not None and self.flash is not None and self.flash.per_pulse:
-            import time
-            self.flash_tick(time.ticks_ms())
+
+    def request_checkpoint(self, event=None):
+        # Le PCNT continue de compter pendant les commits. Aucun accès Flash ici.
+        self.requested = True
+
+    def service(self, now):
+        if self.requested:
+            self.requested = False
+            self.checkpoint()
+        return self.flash_tick(now)
 
     def attach(self, counters):
         from machine import Pin, Timer
@@ -544,11 +559,11 @@ class Journal:
         for c in counters:
             trigger = Pin.IRQ_FALLING if c.edge == "falling" else Pin.IRQ_RISING
             print("BOOT IRQ GPIO", c.pin)
-            c.pin.irq(trigger=trigger, handler=self.checkpoint)
+            c.pin.irq(trigger=trigger, handler=self.request_checkpoint)
         # Rattrapage si le filtre PCNT a validé le front après le callback.
         print("BOOT timer 0")
         self.timer = Timer(0)
-        self.timer.init(period=NVS_CHECK_MS, mode=Timer.PERIODIC, callback=self.checkpoint)
+        self.timer.init(period=NVS_CHECK_MS, mode=Timer.PERIODIC, callback=self.request_checkpoint)
         self.checkpoint()
 
 

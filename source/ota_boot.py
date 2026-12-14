@@ -228,7 +228,7 @@ def verified_cache(folder):
 
 def activate_cache():
     import sys
-    folder = "/mpy167"
+    folder = "/mpy168"
     if sys.implementation.name != "micropython" or sys.implementation.version[:2] != (1, 27):
         return False
     try:

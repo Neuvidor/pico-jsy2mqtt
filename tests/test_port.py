@@ -52,7 +52,7 @@ class StopTest(Exception):
 def frame(power):
     values = [2300000, 10000, power, 10000, 950, 0, 1 << 24, 5000,
               2300000, 20000, 4600000, 20000, 1000, 0]
-    raw = b"\x02\x03\x38" + struct.pack(">14I", *values)
+    raw = b"\x01\x03\x38" + struct.pack(">14I", *values)
     from modbus_lib import ModbusJSY
     return raw + ModbusJSY(uart).crc16(raw)
 
@@ -83,18 +83,26 @@ with patch("select.poll", return_value=poller), patch("index_store.FlashBackup",
         patch.dict(sys.modules, modules), patch("time.sleep"), patch("time.sleep_ms", create=True), \
         patch("time.ticks_ms", side_effect=lambda: next(ticks), create=True), \
         patch("time.ticks_diff", side_effect=lambda a,b: a-b, create=True):
+    # Isoler le cache UART de la machine exécutant les tests.
+    import os
+    real_open = open
+    def isolated_open(path, *args, **kwargs):
+        if path == "jsy-link.json":
+            path = os.path.join(_marker_dir.name, path)
+        return real_open(path, *args, **kwargs)
     runpy.run_path("source/boot.py")
     try:
         app = runpy.run_path("source/app.py")
         app["main"].__globals__.update(MQTTClient=mqtt.MQTTClient, COOPERATIVE_NETWORK=False)
-        app["main"]()
+        with patch("builtins.open", isolated_open), patch("ota_boot.atomic"):
+            app["main"]()
     except StopTest:
         pass
 
 machine.UART.assert_called_once_with(2, baudrate=9600, bits=8, parity=None,
-                                     stop=1, tx=17, rx=16, timeout=100, timeout_char=15)
-uart.init.assert_called_with(baudrate=9600)
-assert uart.write.call_args.args[0][:6] == b"\x02\x03\x00\x48\x00\x0e"
+                                     stop=1, tx=17, rx=16, timeout=0, timeout_char=0)
+uart.init.assert_called_with(baudrate=4800)
+assert uart.write.call_args.args[0][:6] == b"\x01\x03\x00\x48\x00\x0e"
 wifi.WLAN.return_value.connect.assert_called_once()
 client.connect.assert_called_once()
 assert mqtt.MQTTClient.call_count == 2
@@ -109,7 +117,7 @@ import hashlib
 with open("source/app.py", "rb") as source:
     main_bytes = source.read()
 expected = hashlib.sha1(b"blob %d\0" % len(main_bytes) + main_bytes).hexdigest()[:12]
-assert messages[:2] == [(b"JSY-MK-194G/system/version", b"1.6.7"),
+assert messages[:2] == [(b"JSY-MK-194G/system/version", b"1.6.8"),
                         (b"JSY-MK-194G/system/git_blob", expected.encode())]
 assert all(call.kwargs.get("retain") for call in client.publish.call_args_list)
 messages = [item for item in messages[2:] if not item[0].endswith(b"/status")]
