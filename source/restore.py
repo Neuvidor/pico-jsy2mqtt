@@ -65,7 +65,7 @@ def packet(sock, limit, start, journal, filters, cooperative=False):
     return op, read_exact(sock, size) if size else b""
 
 
-def scan_counts(sock, prefix, journal, version, poller=None):
+def scan_counts(sock, prefix, journal, version, poller=None, partial=None):
     # Le callback standard umqtt.simple ne fournit pas le bit RETAIN.
     topics = [(prefix + "/pulse/%d/raw_count" % i).encode() for i in range(1, 5)]
     legacy = [(prefix + "/pulse/%d/count" % i).encode() for i in range(1, 5)]
@@ -132,6 +132,12 @@ def scan_counts(sock, prefix, journal, version, poller=None):
                     if value < 1 << 64:
                         values[i] = value
                 seen.add(i)
+                if partial is not None and i < 8:
+                    # Une paire raw_count + revision complète ne dépend pas
+                    # des réponses des trois autres voies ni du topic version.
+                    channel = i % 4
+                    if values[channel] is None or values[channel+4] is None:
+                        partial.pop(channel, None)
             else:
                 raise ValueError("Topic inattendu")
         elif op == 0xd0 and not message and ping:
@@ -139,6 +145,10 @@ def scan_counts(sock, prefix, journal, version, poller=None):
             return
         else:
             raise ValueError("Paquet MQTT inattendu")
+        if partial is not None and ack:
+            for i in range(4):
+                if values[i] is not None and values[i+4] is not None and numbers[i] is not None:
+                    partial[i] = (max(values[i], values[i+4]), numbers[i], values[i+4])
         if ack and len(seen) == 12:
             yield reconcile(values, seen, numbers, journal)
             return
@@ -207,6 +217,7 @@ class Recovery:
     def __init__(self, reader, prefix, journal, version):
         self.reader, self.prefix, self.journal, self.version = reader, prefix, journal, version
         self.scan = None
+        self.partial = {}
 
     def close(self):
         close(self.reader)
@@ -219,13 +230,33 @@ class Recovery:
                 self.reader.connect(clean_session=True, timeout=3)
                 poller = select.poll()
                 poller.register(self.reader.sock, select.POLLIN)
-                self.scan = scan_counts(self.reader.sock, self.prefix, self.journal, self.version, poller)
+                self.scan = scan_counts(self.reader.sock, self.prefix, self.journal, self.version, poller, self.partial)
             result = next(self.scan)
             if result is None:
                 return False
             apply_counts(self.journal, result)
         except Exception as error:
             failed(self.journal, error)
+            # Une réponse incomplète ne confirme aucune absence. Mais une
+            # paire retained valide déjà reçue peut restaurer sa propre voie.
+            if isinstance(error, OSError) or str(error) == "Version retenue non confirmée":
+                try:
+                    mask = 0
+                    counts = [None]*4
+                    for i, (count, rev, value) in self.partial.items():
+                        bit = 1 << i
+                        if not self.journal.checked & bit and not any(
+                            t in self.journal.skip for t in (
+                                (self.prefix+"/pulse/%d/raw_count"%(i+1)).encode(),
+                                (self.prefix+"/pulse/%d/revision"%(i+1)).encode())):
+                            counts[i] = count
+                            self.journal.revisions[i] = (rev, value)
+                            mask |= bit
+                    if mask:
+                        self.journal.restore(tuple(counts), only=mask)
+                        self.journal.protect()
+                except Exception as partial_error:
+                    failed(self.journal, partial_error)
         self.close()
         return True
 

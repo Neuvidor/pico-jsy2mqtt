@@ -213,7 +213,7 @@ class Journal:
         self.flash = flash
         self.local_source = source
         if flash is not None:
-            self.protected = self.protected or flash.damaged or flash.record is not None
+            self.protected = bool(self.protected or flash.damaged or (flash.record is not None and decode(flash.record)[3]))
             self.flash_pending = bool(self.mask and flash.record is None)
         return self
 
