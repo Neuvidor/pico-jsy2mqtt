@@ -1,12 +1,12 @@
 {
   "protocol": 1,
-  "version": "1.6.4",
-  "commit": "8566b17e0612b1a2442b67c4a19fe0d017881dbc",
+  "version": "1.6.5",
+  "commit": "dbcbc2375cf8d6394973925347c59fa44f2a91d0",
   "files": [
     [
       "app.py",
-      25939,
-      "c79242f48b7a58cbc085db7035e30996f760a2319b776f53b6d44cad4d135c56"
+      34198,
+      "af758ea9eaaaf74326fa638db50a77a683dec408322df9c26c3660b5e3c94264"
     ],
     [
       "channels.py",
@@ -15,8 +15,8 @@
     ],
     [
       "dashboard.py",
-      8970,
-      "bcf7a297596a26d3feb5aa75076b98fd376f297c25aaf569fb74be54e5c5ba9a"
+      10998,
+      "4ff19c745b92ef9b3df47eb3eeb9429874f7f4cea11278d451bad05f118a2313"
     ],
     [
       "index.html",
@@ -25,8 +25,8 @@
     ],
     [
       "index_store.py",
-      24072,
-      "9f4f803dda2bfc7a5ec83adcc680f2effb337d4521f4aa7583aff26d5d92793e"
+      24910,
+      "b4b3ff793eef68286b34ba66d1f15e9dad17c45c5eaf969615c9651d199ae4a1"
     ],
     [
       "meters.py",
