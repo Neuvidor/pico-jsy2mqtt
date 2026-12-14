@@ -168,7 +168,8 @@ nav button.active{color:#49e3c2;background:#153143}nav button:disabled{opacity:.
 <button id="otaUpdate" hidden>Mettre à jour et redémarrer</button>
 <div id="otaProgressWrap" hidden><div class="line"><span id="otaPhase">Transfert</span><b id="otaPercent">0 %</b></div><progress id="otaProgress" max="1" value="0"></progress></div>
 <p id="otaMessage" role="status" aria-live="polite"></p>
-<small>Arrêter les écoulements avant mise à jour. MQTT et une base locale ou restaurée pour chaque voie active sont nécessaires. Le navigateur doit rester ouvert.</small>
+<small>Arrêter les écoulements avant mise à jour. MQTT et une base locale ou restaurée pour chaque voie active sont nécessaires. Garder cet onglet ouvert. Après une interruption, se reconnecter et relancer pour reprendre.</small>
+<details><summary>Journal OTA · derniers événements</summary><ol id="otaHistory"></ol></details>
 </section>
 </main>
 <dialog id="loginDialog"><form id="loginForm"><h2>Login</h2><label>Mot de passe<input name="key" type="password" autocomplete="current-password" required maxlength="128"></label><p id="loginError" role="alert"></p><div class="line"><button type="button" id="loginCancel">Annuler</button><button>Se connecter</button></div></form></dialog>
@@ -209,7 +210,7 @@ function render(s){
 }
 function show(next){if(busy||view==='settings'&&next!==view&&!discard())return;view=next;for(const [v,id] of [['home','homeNav'],['settings','prefs'],['maintenance','maintenanceNav']]){$(v).hidden=v!==next;$(id).classList.toggle('active',v===next)}if(state)render(state);if(next==='maintenance')checkVersion()}
 $('homeNav').onclick=()=>show('home');$('prefs').onclick=()=>show('settings');$('maintenanceNav').onclick=()=>show('maintenance');
-async function post(path,payload,login=false){const headers=session&&!login?{'X-Session':session}:{};const res=await fetch(path,{method:'POST',headers,body:JSON.stringify(payload),signal:AbortSignal.timeout?.(30000)});let data={};try{data=await res.json()}catch{}if(res.status===403&&!login){session=null;authUI()}if(!res.ok)throw Error(data.error||({403:'Connexion requise ou refusée.',409:'Conflit ou index non restauré.',429:'Trop de tentatives. Réessayer dans 30 s.'}[res.status]||'Requête refusée.'));return data}
+async function post(path,payload,login=false){const headers=session&&!login?{'X-Session':session}:{};const res=await fetch(path,{method:'POST',headers,body:JSON.stringify(payload),signal:AbortSignal.timeout?.(30000)});let data={};try{data=await res.json()}catch{}if(res.status===403&&!login){session=null;authUI()}if(!res.ok)throw Object.assign(Error(data.error||({403:'Connexion requise ou refusée.',409:'Conflit ou index non restauré.',429:'Trop de tentatives. Réessayer dans 30 s.'}[res.status]||'Requête refusée.')),{status:res.status});return data}
 $('authNav').onclick=async()=>{if(busy)return;if(session){if(!discard())return;try{await post('/logout',{})}catch(e){if(session){alert(e.message);return}}session=null;await refresh()}else{$('loginError').textContent='';$('loginDialog').showModal()}};
 $('loginCancel').onclick=()=>$('loginDialog').close();
 $('loginDialog').onclose=()=>$('loginForm').elements.key.value='';
@@ -365,11 +366,16 @@ $('saveAll').onclick=async()=>{
  finally{await refresh();busy=false;authUI()}
 };
 
-const otaRoot='https://raw.githubusercontent.com/Neuvidor/pico-jsy2mqtt/',manifestUrl=otaRoot+'esp32-micropython/ota-manifest.json';
+const otaRoot='https://raw.githubusercontent.com/Neuvidor/pico-jsy2mqtt/',manifestUrl=otaRoot+'esp32-micropython/ota-v2.json';
 let manifest=null,otaToken=null,checking=false;
 function newer(a,b){const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++){if(x[i]!==y[i])return x[i]>y[i]}return false}
 function note(t){$('otaMessage').textContent=t}
 function otaButtons(){
+ if(view==='maintenance'&&state?.ota){
+  const list=$('otaHistory');list.replaceChildren();
+  for(const item of state.ota.history||[])add(list,'li',item);
+  $('otaUpdate').textContent=['receiving','paused','verified'].includes(state.ota.phase)?'Reprendre la mise à jour':'Mettre à jour et redémarrer';
+ }
  $('otaRefresh').disabled=checking||busy;
  $('otaRefresh').setAttribute('aria-busy',String(checking));
  const available=!!manifest&&!!state&&newer(manifest.version,state.version);$('otaUpdate').hidden=!available;$('otaUpdate').disabled=!session||busy||!state?.mqtt||!state?.ota_ready||state?.ota?.trial;if(available&&!busy&&session&&!state?.ota_ready)note('Mise à jour indisponible : MQTT ou base d’une voie active indisponible. Vérifier les paramètres.');}
@@ -383,8 +389,8 @@ async function checkVersion(){
   if(!r.ok)throw Error();
   const m=await r.json();
   if(!state?.ota)throw Error();
-  const files=new Set('app.py channels.py dashboard.py index.html index_store.py meters.py modbus_lib.py ota.py pulses.py restore.py'.split(' '));
-  if(!m||typeof m.version!=='string'||!/^\d+\.\d+\.\d+$/.test(m.version)||typeof m.commit!=='string'||!/^[a-f0-9]{40}$/.test(m.commit)||m.protocol!==state.ota.protocol||
+  const files=new Set('app.mpy channels.mpy dashboard.mpy index_store.mpy meters.mpy modbus_lib.mpy ota.mpy pulses.mpy restore.mpy index.html.gz index.html'.split(' '));
+  if(!m||!/^[a-f0-9]{40}$/.test(m.blob)||typeof m.version!=='string'||!/^\d+\.\d+\.\d+$/.test(m.version)||typeof m.commit!=='string'||!/^[a-f0-9]{40}$/.test(m.commit)||m.protocol!==state.ota.protocol||
      !Array.isArray(m.files)||m.files.length!==files.size||!m.files.every(f=>Array.isArray(f)&&f.length===3&&files.delete(f[0])&&Number.isInteger(f[1])&&f[1]>0&&f[1]<=262144&&typeof f[2]==='string'&&/^[a-f0-9]{64}$/.test(f[2])))throw new SyntaxError();
   manifest=m;
   $('otaAvailable').textContent='v'+m.version;
@@ -394,16 +400,87 @@ async function checkVersion(){
   note((e instanceof SyntaxError?'Manifeste invalide ou incompatible.':controller.signal.aborted?'Délai de vérification dépassé.':'Vérification impossible.')+($('otaAvailable').textContent==='—'?'':' Dernière version connue affichée.'));
  }finally{clearTimeout(timer);checking=false;otaButtons()}
 }
-function progress(done,total,phase){$('otaProgressWrap').hidden=false;$('otaProgress').max=total||1;$('otaProgress').value=done;$('otaPercent').textContent=Math.floor(100*done/(total||1))+' %';$('otaPhase').textContent=phase}
+function progress(p,phase){
+ $('otaProgressWrap').hidden=false;$('otaProgress').max=100;$('otaProgress').value=p;
+ $('otaPercent').textContent=p+' %';$('otaPhase').textContent=phase
+}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-$('otaUpdate').onclick=async()=>{if(busy||!session||!manifest||!newer(manifest.version,state.version))return;if(!confirm('Arrêter les écoulements avant mise à jour. Continuer ?'))return;busy=true;authUI();const m=manifest,old=state.version;let done=0,total=m.files.reduce((n,f)=>n+f[1],0),installRequested=false;try{
- progress(0,total,'Téléchargement');if(['receiving','verified','error'].includes(state.ota.phase))await post('/ota',{op:'cancel'});
- otaToken=(await post('/ota',{op:'begin',manifest:m})).token;
- for(const [name,size,hash] of m.files){if(!/^[a-z_]+\.(py|html)$/.test(name)||!Number.isInteger(size)||size<=0||size>262144||!/^[a-f0-9]{64}$/.test(hash))throw Error('Entrée de manifeste invalide');const r=await fetch(otaRoot+m.commit+'/source/'+name,{cache:'no-store',signal:AbortSignal.timeout?.(30000)});if(!r.ok)throw Error('Téléchargement impossible : '+name);const bytes=new Uint8Array(await r.arrayBuffer());if(bytes.length!==size)throw Error('Taille incorrecte : '+name);for(let offset=0;offset<size;offset+=768){const block=bytes.subarray(offset,offset+768);const answer=await post('/ota',{op:'chunk',token:otaToken,name,offset,data:btoa(String.fromCharCode(...block))});done=answer.received;progress(done,total,'Transfert : '+name)}}
- progress(done,total,'Vérification SHA-256');await post('/ota',{op:'finish',token:otaToken});progress(done,total,'Installation et redémarrage');await post('/ota',{op:'install',token:otaToken});installRequested=true;note('Redémarrage et validation en cours…');
- for(let i=0;i<100;i++){await sleep(2500);try{const res=await fetch('/state',{cache:'no-store',signal:AbortSignal.timeout?.(1500)});if(!res.ok)continue;const s=await res.json();if(s.ota?.error&&s.version===old)throw Error(s.ota.error);if(s.version===m.version){render(s);if(!s.ota?.trial){session=null;note('Mise à jour validée.');progress(total,total,'Terminé');return}}else if(i>75&&s.version===old&&!s.ota?.trial){throw Error('Version précédente détectée : vérifier le retour arrière.')}}catch(e){if(!/fetch|network|timeout|abort|load failed/i.test(e.message))throw e}}
- throw Error('Validation non confirmée. Vérifier la version après redémarrage.')
- }catch(e){note(e.message);if(!installRequested&&session)try{await post('/ota',{op:'cancel'})}catch{}}finally{busy=false;otaToken=null;authUI();await refresh()}};
+async function retry(fn){
+ for(let i=0;;i++){
+  try{return await fn()}catch(e){
+   if(i>=3||e.status&&e.status<500)throw e;
+   note('Connexion interrompue · nouvel essai '+(i+1)+'/3');await sleep(800*2**i)
+  }
+ }
+}
+async function transfer(m){
+ const total=m.files.reduce((n,f)=>n+f[1],0);
+ const start=await retry(()=>post('/ota',{op:'begin',manifest:m}));
+ otaToken=start.token;
+ let done=start.received,base=0;
+ note(done?'Reprise à '+done+' octets.':'Transfert en cours…');
+ for(const [name,size] of m.files){
+  if(done<base+size){
+   const bytes=await retry(async()=>{
+    const r=await fetch(otaRoot+m.commit+'/dist/ota-'+m.version+'/'+name,{credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(20000)});
+    if(!r.ok)throw Error('Téléchargement impossible · '+name);
+    const b=new Uint8Array(await r.arrayBuffer());
+    if(b.length!==size)throw Error('Taille incorrecte · '+name);
+    return b
+   });
+   for(let offset=done-base;offset<size;offset+=768){
+    const block=bytes.subarray(offset,offset+768);
+    const msg={op:'chunk',token:otaToken,name,offset,data:btoa(String.fromCharCode(...block))};
+    const ack=await retry(()=>post('/ota',msg));
+    if(ack.received!==done+block.length)throw Error('Position de reprise incorrecte');
+    done=ack.received;note('Transfert en cours…');progress(Math.floor(done*90/total),'Transfert · '+name)
+   }
+  }
+  base+=size
+ }
+ progress(92,'Vérification SHA-256');
+ await retry(()=>post('/ota',{op:'finish',token:otaToken}))
+}
+async function awaitBoot(version){
+ const until=Date.now()+240000;
+ while(Date.now()<until){
+  await sleep(2200);
+  let s;
+  try{
+   const r=await fetch('/state',{cache:'no-store',signal:AbortSignal.timeout(4500)});
+   if(!r.ok)continue;
+   s=await r.json()
+  }catch{continue}
+  render(s);
+  if(s.ota?.error)throw Error(s.ota.error);
+  if(s.version===version){
+   if(s.ota?.trial===false){
+    progress(100,'Démarrage validé');note('Mise à jour validée. Recharger la page.');return
+   }
+   progress(98,'Validation MQTT et index')
+  }else if(s.ota?.phase==='idle'&&!s.ota.trial){
+   throw Error('Version active '+s.version+' · '+(s.ota.history?.[0]||'installation non confirmée'))
+  }else if(s.ota?.phase==='verified')throw Error('Installation non reçue. Relancer pour reprendre.')
+ }
+ throw Error('Validation non confirmée. Vérifier la version et le journal OTA.')
+}
+$('otaUpdate').onclick=async()=>{
+ if(busy||!session||!manifest||$('otaUpdate').disabled||!newer(manifest.version,state.version))return;
+ if(!confirm('Arrêter les écoulements avant mise à jour. Continuer ?'))return;
+ const m=manifest;busy=true;requestId++;authUI();
+ try{
+  progress(0,'Préparation');
+  try{await transfer(m)}catch(e){
+   if(!session||!e.message.includes('Session expirée'))throw e;
+   await transfer(m)
+  }
+  progress(95,'Installation et redémarrage');note('En attente de la nouvelle version…');
+  try{await post('/ota',{op:'install',token:otaToken})}
+  catch(e){if(e.status)throw e}
+  await awaitBoot(m.version)
+ }catch(e){note('Mise à jour non confirmée · '+e.message);$('otaPhase').textContent='Interruption · vérifier le journal'}
+ finally{busy=false;otaToken=null;authUI();await refresh()}
+};
 let requestId=0;async function refresh(){const id=++requestId;try{const r=await fetch(view==='home'?'/live':'/state',{headers:session?{'X-Session':session}:{},cache:'no-store',signal:AbortSignal.timeout?.(15000)});if(!r.ok)throw Error();const data=await r.json();if(id===requestId)render(data)}catch{$('link').textContent='Hors ligne';$('link').style.color='#ffa889';$('status').className='status offline';$('status').textContent='Dernières valeurs reçues · données figées'}}
 async function tick(){if(!busy&&!document.hidden)await refresh();setTimeout(tick,1000)}tick();
 </script></body></html>

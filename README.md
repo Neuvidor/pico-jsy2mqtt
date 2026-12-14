@@ -1,6 +1,12 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.6.15 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.6.16 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
+
+## V1.6.16 · Migration USB vers OTA 2
+
+[Archive USB précompilée](dist/JSY-1.6.16-USB.zip) · [Installation, limites et tests](docs/ota-1.6.16.md) · [Manifeste OTA 2](ota-v2.json)
+
+Une carte V1.6.14 ou V1.6.15 nécessite une installation USB pour remplacer le chargeur. Les mises à jour suivantes utilisent les modules précompilés, deux dossiers alternés et une reprise par blocs. Les sections antérieures décrivent les anciennes versions. Ne pas utiliser leurs commandes pour installer la V1.6.16.
 
 ## V1.6.15 · Paramètres en tableaux
 

@@ -39,7 +39,7 @@ bus.hint=(4800,1)
 nv=FakeNVS()
 j=boot(Memory()).enable_local(index_store.NVSBackup(nv))
 j.restore((0,0,0,0))
-w=Dashboard(0,"","rtc","1.6.15")
+w=Dashboard(0,"","rtc","1.6.16")
 w.journal,w.counters,w.modbus=j,j.counters,bus
 w.health=app['Health']()
 wifi=Mock()
@@ -91,7 +91,7 @@ for i in range(400):
             advance(10)
             svc.tick()
         with http.makefile("rb") as f: header,body=f.read().split(b'\r\n\r\n',1)
-        assert b'200 OK' in header and json.loads(body)['version']=='1.6.15'
+        assert b'200 OK' in header and json.loads(body)['version']=='1.6.16'
         sizes[path]=len(body)
     client.sock.close()
     peer.close()

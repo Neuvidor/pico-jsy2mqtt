@@ -1,145 +1,199 @@
-"""Réception OTA par navigateur: blocs bornés, SHA-256 et préparation hors boot."""
+"""OTA 2. Le lot inactif est aussi le point de reprise après coupure."""
 import os
+import time
 import json
 import binascii
 import ota_boot as boot
+from meters import required_mask, ready_for
 
 CHUNK = 768
-
-
-from meters import required_mask, ready_for
+TIMEOUT = 120000
 
 
 class Manager:
     def __init__(self, version):
         self.version = version
-        self.manifest = None
-        self.token = None
-        self.index = 0
-        self.offset = 0
-        self.received = 0
-        self.total = 0
+        self.manifest = self.action = self.token = None
+        self.index = self.offset = self.received = self.total = 0
         self.phase = "idle"
         self.error = ""
-        self.action = None
+        self.folder = boot.inactive()
+        self.last = None
+
+    def expire(self):
+        if self.token and not self.action and time.ticks_diff(time.ticks_ms(),self.stamp)>=TIMEOUT:
+            self.token = self.last = self.manifest = None
+            self.phase = "paused"
+            boot.record("Session expirée · reprise à " + str(self.received))
 
     def status(self):
-        mode = boot.state()
+        self.expire()
         return dict(protocol=boot.PROTOCOL, phase=self.phase, received=self.received,
-                    total=self.total, error=self.error, rollback=mode == "ready",
-                    trial=boot.TRIAL, version=self.version)
+                    total=self.total, error=self.error, rollback=boot.state()=="ready",
+                    trial=boot.TRIAL, version=self.version, history=boot.HISTORY)
 
-    def require_token(self, request):
-        if not self.token or request.get("token") != self.token:
-            raise ValueError("Session OTA invalide")
+    def start(self, manifest):
+        import sys
+        if sys.implementation.name=="micropython" and sys.implementation.version[:2]!=(1,27):
+            raise ValueError("MicroPython 1.27 requis")
+        total = boot.validate(manifest)
+        if boot.version_tuple(manifest["version"]) <= boot.version_tuple(self.version):
+            raise ValueError("Version supérieure requise")
+        mode = boot.state()
+        if mode not in ("idle","ready") or self.folder==boot.ACTIVE:
+            raise ValueError("Transaction OTA en cours")
+        folder = self.folder
+        try:
+            resume = boot.manifest_at(folder)==manifest
+        except (OSError,ValueError,TypeError):
+            resume = False
+        self.token = self.last = None
+        self.index = self.offset = self.received = 0
+        self.total = total
+        self.manifest = manifest
+        if mode=="ready":
+            boot.mark("idle",boot.ACTIVE)
+        if resume and "manifest.json.tmp" in os.listdir(folder):
+            os.remove(folder+"/manifest.json.tmp")
+        if not resume:
+            boot.clear(folder)
+        else:
+            for name,size,sha in manifest["files"]:
+                path=folder+"/"+name
+                if not boot.exists(path):
+                    break
+                n=os.stat(path)[6]
+                if n==size and boot.digest(path)==(size,sha):
+                    self.index+=1
+                    self.received+=n
+                else:
+                    if 0<n<size and n%CHUNK==0:
+                        self.offset=n
+                        self.received+=n
+                    else:
+                        os.remove(path)
+                    break
+        stat=os.statvfs("/")
+        if stat[0]*stat[3] < total-self.received+65536:
+            raise OSError("Espace Flash insuffisant")
+        if not resume:
+            boot.atomic(folder+"/manifest.json",json.dumps(manifest).encode())
+        self.token=binascii.hexlify(os.urandom(12)).decode()
+        self.phase,self.error="receiving",""
+        self.stamp=time.ticks_ms()
+        boot.record("Transfert "+manifest["version"]+" · reprise à "+str(self.received))
+        return dict(token=self.token,received=self.received)
 
     def handle(self, request, mqtt, journal, rows=None):
-        if type(request) is not dict:
-            raise ValueError("Requête OTA invalide")
-        op = request.get("op")
-        if boot.TRIAL or self.action:
-            raise ValueError("Validation ou redémarrage en cours")
-        if op == "begin":
-            if self.phase in ("receiving", "verified"):
-                raise ValueError("Annuler la session précédente")
-            manifest = request.get("manifest")
-            total = boot.validate(manifest)
-            if not manifest["commit"] or boot.version_tuple(manifest["version"]) < boot.version_tuple(self.version):
-                raise ValueError("Version antérieure ou commit absent")
-            if boot.state() not in ("idle", "ready"):
-                raise ValueError("Transaction OTA en cours")
-            stat = os.statvfs("/")
-            if stat[0] * stat[3] < 2 * total + 65536:
-                raise OSError("Espace Flash insuffisant")
-            boot.clear(boot.NEW)
-            boot.atomic(boot.NEW + "/manifest.json", json.dumps(manifest).encode())
-            self.manifest = manifest
-            self.token = binascii.hexlify(os.urandom(12)).decode()
-            self.index = self.offset = self.received = 0
-            self.total = total
-            self.phase, self.error = "receiving", ""
-            return dict(token=self.token)
-        if op == "cancel":
-            if self.phase in ("receiving", "verified", "error"):
-                boot.clear(boot.NEW)
-            self.manifest = self.token = None
-            self.index = self.offset = self.received = self.total = 0
-            self.phase, self.error = "idle", ""
+        self.expire()
+        if type(request) is not dict or boot.TRIAL or self.action:
+            raise ValueError("Requête invalide ou installation en cours")
+        op=request.get("op")
+        if op=="cancel":
+            if self.manifest and boot.state()=="idle":
+                boot.clear(self.folder)
+            self.__init__(self.version)
             return {}
-        if op == "chunk":
-            self.require_token(request)
-            if self.phase != "receiving" or self.index >= len(self.manifest["files"]):
-                raise ValueError("Transfert non actif")
-            name, size, checksum = self.manifest["files"][self.index]
-            if request.get("name") != name or type(request.get("offset")) is not int or request["offset"] != self.offset:
-                raise ValueError("Bloc hors séquence")
-            encoded = request.get("data")
-            if type(encoded) is not str or len(encoded) > 1024:
-                raise ValueError("Bloc trop long")
-            data = binascii.a2b_base64(encoded)
-            if not 0 < len(data) <= CHUNK or self.offset + len(data) > size:
-                raise ValueError("Taille de bloc invalide")
-            path = boot.NEW + "/" + name
+        if op=="begin":
             try:
-                with open(path, "ab" if self.offset else "wb") as stream:
-                    if stream.write(data) != len(data):
-                        raise OSError("Écriture incomplète")
-                self.offset += len(data)
-                self.received += len(data)
-                if self.offset == size:
-                    if boot.digest(path) != (size, checksum):
-                        raise ValueError("SHA-256 incorrect : " + name)
-                    self.index += 1
-                    self.offset = 0
-            except Exception:
-                self.phase, self.error = "error", "Écriture ou SHA-256 incorrect"
+                return self.start(request.get("manifest"))
+            except OSError as err:
+                self.fail(str(err))
                 raise
-            return dict(received=self.received)
-        if op == "finish":
-            self.require_token(request)
-            if self.phase != "receiving" or self.received != self.total or self.index != len(self.manifest["files"]):
-                raise ValueError("Transfert incomplet")
-            boot.sync()
-            boot.verify(boot.NEW)
-            self.phase = "verified"
-            return {}
-        if op in ("install", "rollback", "restart"):
-            if not ready_for(mqtt, journal, rows):
-                raise ValueError("MQTT et base locale ou restaurée des voies actives requis")
-            if op == "install":
-                self.require_token(request)
-                if self.phase != "verified":
-                    raise ValueError("Paquet non vérifié")
-            elif op == "rollback" and boot.state() != "ready":
+        if op in ("restart","rollback"):
+            if not ready_for(mqtt,journal,rows) or self.token:
+                raise ValueError("MQTT et index requis, hors transfert")
+            if op=="rollback" and boot.state()!="ready":
                 raise ValueError("Aucune sauvegarde disponible")
-            self.action = op
+            self.action=op
             return {}
-        raise ValueError("Action OTA inconnue")
+        if not self.token or request.get("token")!=self.token:
+            raise ValueError("Session expirée, reprendre le transfert")
+        self.stamp=time.ticks_ms()
+        if op=="install":
+            if self.phase!="verified":
+                raise ValueError("Paquet non vérifié")
+            if not ready_for(mqtt,journal,rows):
+                boot.record("Installation refusée · MQTT ou index indisponibles")
+                raise ValueError("MQTT et index requis")
+            self.action="install"
+            self.phase="installing"
+            return {}
+        if op=="finish" and self.phase=="verified":
+            return {}
+        if self.phase!="receiving":
+            raise ValueError("Transfert non actif")
+        if op=="finish":
+            if self.received!=self.total or self.index!=len(self.manifest["files"]):
+                raise ValueError("Transfert incomplet")
+            try:
+                boot.sync()
+                if boot.verify(self.folder)!=self.manifest:
+                    raise ValueError("Manifeste modifié")
+            except (OSError,ValueError) as err:
+                self.fail("Vérification "+str(err))
+                raise
+            self.phase="verified"
+            boot.record("SHA-256 vérifié "+self.manifest["version"])
+            return {}
+        if op!="chunk":
+            raise ValueError("Action OTA inconnue")
+        name,offset,encoded=request.get("name"),request.get("offset"),request.get("data")
+        if type(encoded) is not str or len(encoded)>1024 or type(offset) is not int:
+            raise ValueError("Bloc invalide")
+        if self.last==(name,offset,encoded):
+            return dict(received=self.received)
+        if self.index>=len(self.manifest["files"]):
+            raise ValueError("Transfert terminé")
+        expected,size,sha=self.manifest["files"][self.index]
+        if name!=expected or offset!=self.offset:
+            raise ValueError("Bloc hors séquence")
+        data=binascii.a2b_base64(encoded)
+        if len(data)!=min(CHUNK,size-offset):
+            raise ValueError("Taille de bloc invalide")
+        path=self.folder+"/"+name
+        try:
+            with open(path,"ab" if offset else "wb") as stream:
+                if stream.write(data)!=len(data):
+                    raise OSError("Écriture incomplète")
+            self.offset+=len(data)
+            if self.offset==size:
+                if boot.digest(path)!=(size,sha):
+                    raise ValueError("SHA-256 incorrect "+name)
+                self.index+=1
+                self.offset=0
+        except (ValueError,OSError) as err:
+            self.fail(name+" "+str(err))
+            raise
+        self.received+=len(data)
+        self.last=(name,offset,encoded)
+        return dict(received=self.received)
 
     def abort_pending(self, reason):
         if self.action:
-            self.action = None
-            self.phase, self.error = "error", reason
+            self.fail(reason)
+
+    def fail(self, reason):
+        self.action=self.token=self.last=None
+        self.phase,self.error="error",str(reason)[:108]
+        boot.record(self.error)
 
     def perform(self, flush):
-        """Après réponse HTTP et publication MQTT; aucun changement actif avant reboot."""
         if not self.action:
             return
-        op = self.action
-        self.action = None
         try:
-            if op == "install":
-                boot.prepare(self.version)
-            elif op == "rollback":
-                boot.verify(boot.OLD)
             flush()
-            if op == "install":
-                boot.set_state("install")
-            elif op == "rollback":
-                boot.set_state("rollback")
-        except Exception as error:
-            self.phase, self.error = "error", str(error)[:160]
-            print("OTA annulée:", error)
+            if self.action=="install":
+                boot.record("Installation "+self.manifest["version"])
+                boot.mark("install",boot.ACTIVE,self.folder)
+            elif self.action=="rollback":
+                target=boot.pointer()[2]
+                if target:
+                    boot.verify(target)
+                boot.record("Retour demandé")
+                boot.mark("install",boot.ACTIVE,target)
+        except Exception as err:
+            self.fail("Préparation "+str(err))
             return
         import machine
         machine.soft_reset()

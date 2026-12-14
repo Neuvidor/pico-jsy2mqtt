@@ -12,7 +12,7 @@ with sync_playwright() as pw:
     for width in (360,1600):
         with tempfile.TemporaryDirectory() as tmp:
             os.chdir(tmp)
-            w=Dashboard(0,'test','rtc','1.6.15')
+            w=Dashboard(0,'test','rtc','1.6.16')
             w.server.close()
             p=browser.new_page(viewport=dict(width=width,height=820))
             p.set_default_timeout(3000)

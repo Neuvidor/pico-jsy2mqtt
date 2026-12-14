@@ -1,15 +1,18 @@
-"""OTA protocol 1: lanceur stable, non remplaçable par le navigateur."""
+"""OTA protocol 2: lanceur stable, non remplaçable par le navigateur."""
 import os
 import json
 import hashlib
 import binascii
 
-PROTOCOL = 1
+PROTOCOL = 2
 FILES = ("app.py", "channels.py", "dashboard.py", "index.html", "index_store.py",
          "meters.py", "modbus_lib.py", "ota.py", "pulses.py", "restore.py")
-NEW = ".ota-new"
-OLD = ".ota-old"
-STATE = ".ota-state"
+PACKAGE = tuple(f[:-3]+".mpy" for f in FILES if f.endswith(".py")) + ("index.html.gz","index.html")
+SLOTS = (".ota16-a", ".ota16-b")
+STATE = ".ota16-state"
+LOG = ".ota16-log"
+ACTIVE = ""
+HISTORY = []
 MAX_TOTAL = 262144
 TRIAL = False
 START = None
@@ -32,25 +35,44 @@ def sync():
 
 def atomic(path, content):
     with open(path + ".tmp", "wb") as stream:
-        stream.write(content)
+        if stream.write(content) != len(content):
+            raise OSError("Écriture OTA incomplète")
     sync()
     # LittleFS: renommage sur la même partition, remplacement atomique.
     os.rename(path + ".tmp", path)
     sync()
 
 
-def set_state(value):
-    atomic(STATE, value.encode())
+def record(msg):
+    global HISTORY
+    print("OTA", msg)
+    try:
+        HISTORY = ([str(msg)[:108]] + HISTORY)[:5]
+        atomic(LOG, json.dumps(HISTORY).encode())
+    except Exception:
+        pass
+
+
+def pointer():
+    if not exists(STATE):
+        return ["idle", "", ""]
+    with open(STATE) as f:
+        mode, active, target = json.load(f)
+    if mode not in ("idle","install","trial","ready") or any(x and x not in SLOTS for x in (active,target)):
+        raise ValueError("État OTA invalide")
+    return [mode,active,target]
 
 
 def state():
-    if not exists(STATE):
-        return "idle"
-    with open(STATE, "rb") as stream:
-        value = stream.read(32).decode()
-    if value not in ("idle", "install", "trial", "ready", "rollback"):
-        raise ValueError("État OTA illisible; récupération USB nécessaire")
-    return value
+    return pointer()[0]
+
+
+def mark(mode, active, target=""):
+    atomic(STATE, json.dumps([mode,active,target]).encode())
+
+
+def inactive():
+    return SLOTS[1] if ACTIVE == SLOTS[0] else SLOTS[0]
 
 
 def version_tuple(s):
@@ -63,16 +85,19 @@ def version_tuple(s):
 
 
 def validate(manifest):
-    if type(manifest) is not dict or set(manifest) != {"protocol", "version", "commit", "files"}:
+    if type(manifest) is not dict or set(manifest) != {"protocol", "version", "commit", "files", "blob"}:
         raise ValueError("Manifeste invalide")
     if type(manifest["protocol"]) is not int or manifest["protocol"] != PROTOCOL:
         raise ValueError("Protocole incompatible")
     version_tuple(manifest["version"])
+    blob = manifest["blob"]
+    if type(blob) is not str or len(blob)!=40 or any(c not in "0123456789abcdef" for c in blob):
+        raise ValueError("Empreinte invalide")
     commit = manifest["commit"]
-    if type(commit) is not str or (commit and (len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit))):
+    if type(commit) is not str or len(commit)!=40 or any(c not in "0123456789abcdef" for c in commit):
         raise ValueError("Commit invalide")
     rows = manifest["files"]
-    if type(rows) is not list or len(rows) != len(FILES):
+    if type(rows) is not list or len(rows) != len(PACKAGE):
         raise ValueError("Liste de fichiers incomplète")
     names = set()
     total = 0
@@ -80,7 +105,7 @@ def validate(manifest):
         if type(row) is not list or len(row) != 3:
             raise ValueError("Fichier invalide")
         name, size, digest = row
-        if type(name) is not str or name not in FILES or name in names:
+        if type(name) is not str or name not in PACKAGE or name in names:
             raise ValueError("Fichier interdit")
         if type(size) is not int or not 0 < size <= MAX_TOTAL:
             raise ValueError("Taille invalide")
@@ -115,6 +140,8 @@ def manifest_at(folder):
 
 def verify(folder):
     result = manifest_at(folder)
+    if set(os.listdir(folder)) != set(PACKAGE + ("manifest.json",)):
+        raise ValueError("Contenu du lot inattendu")
     for name, size, checksum in result["files"]:
         if digest(folder + "/" + name) != (size, checksum):
             raise ValueError("Fichier corrompu : " + name)
@@ -124,80 +151,47 @@ def verify(folder):
 def clear(folder):
     if not exists(folder):
         os.mkdir(folder)
+    # Invalider le manifeste avant toute suppression du lot inactif.
+    if exists(folder+"/manifest.json"):
+        os.remove(folder+"/manifest.json")
     for name in os.listdir(folder):
-        if name not in FILES and name not in ("manifest.json", "manifest.json.tmp"):
+        if name not in PACKAGE and name not in ("manifest.json", "manifest.json.tmp"):
             raise ValueError("Contenu OTA inattendu")
         os.remove(folder + "/" + name)
 
 
-def copy(src, dest):
-    with open(src, "rb") as inp, open(dest, "wb") as out:
-        while True:
-            block = inp.read(1024)
-            if not block:
-                break
-            if out.write(block) != len(block):
-                raise OSError("Écriture incomplète")
-    sync()
-
-
-def prepare(current_version):
-    """Sauvegarde complète avant toute modification des fichiers actifs."""
-    verify(NEW)
-    if state() not in ("idle", "ready"):
-        raise ValueError("Transaction OTA en cours")
-    set_state("idle")
-    clear(OLD)
-    rows = []
-    for name in FILES:
-        copy(name, OLD + "/" + name)
-        size, checksum = digest(name)
-        rows.append([name, size, checksum])
-    manifest = dict(protocol=PROTOCOL, version=current_version, commit="", files=rows)
-    atomic(OLD + "/manifest.json", json.dumps(manifest).encode())
-    verify(OLD)
-
-
-def replace_from(folder):
-    manifest = verify(folder)
-    for name, size, checksum in manifest["files"]:
-        copy(folder + "/" + name, ".ota-replace")
-        if digest(".ota-replace") != (size, checksum):
-            raise ValueError("Copie incomplète")
-        os.rename(".ota-replace", name)
-        sync()
-
-
 def recover():
-    """Exécuté avant import de l'application à chaque démarrage normal."""
-    global TRIAL, START
-    mode = state()
-    if mode == "install":
+    global ACTIVE, TRIAL, START, HISTORY
+    import time
+    TRIAL = False
+    if exists(LOG):
         try:
-            replace_from(NEW)
-            set_state("trial")
-        except Exception as error:
-            print("OTA installation interrompue:", error)
-            set_state("rollback")
-            replace_from(OLD)
-            set_state("idle")
-            return
-        import time
+            with open(LOG) as f:
+                HISTORY = json.load(f)[:5]
+        except Exception:
+            HISTORY = []
+    mode, active, target = pointer()
+    if mode == "trial":
+        mark("idle",active)
+        record("Retour automatique · démarrage non validé")
+    elif mode == "install":
+        # Une coupure après ce point ramène au lot précédent.
+        mark("trial",active,target)
         TRIAL = True
         START = time.ticks_ms()
-    elif mode in ("trial", "rollback"):
-        set_state("rollback")
-        replace_from(OLD)
-        set_state("idle")
-        print("OTA: version précédente restaurée")
+        active = target
+    ACTIVE = active
 
 
 def healthy():
     global TRIAL
     if TRIAL:
-        set_state("ready")
+        mode,old,target = pointer()
+        if mode!="trial" or target!=ACTIVE:
+            raise ValueError("Essai OTA incohérent")
+        mark("ready",ACTIVE,old)
         TRIAL = False
-        print("OTA: version validée")
+        record("Démarrage validé · " + (ACTIVE or "USB"))
 
 
 def deadline():
@@ -228,12 +222,28 @@ def verified_cache(folder):
 
 def activate_cache():
     import sys
-    folder = "/mpy1615"
+    global GZIP_PAGE, ACTIVE
+    GZIP_PAGE = None
+    if ACTIVE:
+        try:
+            if sys.implementation.name=="micropython" and sys.implementation.version[:2]!=(1,27):
+                raise ValueError("MicroPython 1.27 requis")
+            verify(ACTIVE)
+        except (ValueError,OSError,TypeError) as err:
+            if TRIAL:
+                raise
+            record("Lot illisible, secours USB · "+str(err))
+            mark("idle","")
+            ACTIVE = ""
+    if ACTIVE:
+        GZIP_PAGE = ACTIVE + "/index.html.gz"
+        sys.path.insert(0, "/" + ACTIVE)
+        return True
+    folder = "/mpy1616"
     if sys.implementation.name != "micropython" or sys.implementation.version[:2] != (1, 27):
         return False
     try:
         if verified_cache(folder):
-            global GZIP_PAGE
             GZIP_PAGE = folder + "/index.html.gz"
             sys.path.insert(0, folder)
             return True
@@ -249,19 +259,20 @@ def launch():
     print("BOOT OTA recover")
     recover()
     gc.collect()
-    mode = activate_cache()
-    gc.collect()
-    print("BOOT import app", "mpy" if mode else "py", gc.mem_free())
     try:
+        mode = activate_cache()
+        gc.collect()
+        print("BOOT import app", "mpy" if mode else "py", gc.mem_free())
         import app
-        if TRIAL and app.PROJECT_VERSION != manifest_at(NEW)["version"]:
-            raise RuntimeError("OTA: version du programme différente du manifeste")
+        if ACTIVE and app.PROJECT_VERSION != manifest_at(ACTIVE)["version"]:
+            raise RuntimeError("Version du lot incorrecte")
         app.main()
         if TRIAL:
-            raise RuntimeError("OTA: application terminée avant validation")
+            raise RuntimeError("Application arrêtée avant validation")
     except Exception as error:
         if not TRIAL:
             raise
-        print("OTA: démarrage non validé:", error)
+        gc.collect()
+        record("Échec essai " + type(error).__name__ + " " + str(error)[:72])
         import machine
         machine.soft_reset()

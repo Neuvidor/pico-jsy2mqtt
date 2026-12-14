@@ -5,7 +5,7 @@ import time
 import gc
 from config import *
 
-PROJECT_VERSION = "1.6.15"
+PROJECT_VERSION = "1.6.16"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 DEBUG_MQTT = globals().get("DEBUG_MQTT", False)
@@ -34,6 +34,9 @@ def git_blob(path):
 
 _path = globals().get("__file__", "app.py")
 MAIN_BLOB = git_blob("app.py" if _path.endswith(".mpy") else _path)
+import ota_boot
+if ota_boot.ACTIVE:
+    MAIN_BLOB = ota_boot.manifest_at(ota_boot.ACTIVE)["blob"][:12]
 
 
 def boot_step(stage, health=None):

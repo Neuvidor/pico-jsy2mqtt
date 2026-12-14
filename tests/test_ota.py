@@ -1,206 +1,155 @@
-"""OTA hors carte : réception, vérification, coupures simulées et retour arrière."""
-import base64
-import hashlib
-import os
-import sys
-import tempfile
-import time
-from unittest.mock import Mock, patch
-
-sys.path.insert(0, os.path.abspath("source"))
+"""OTA 2, paquet réel et temps simulé. Exécuter depuis la racine après build."""
+import os,sys,time,json,tempfile,base64,shutil
+from pathlib import Path
+from unittest.mock import patch,Mock
+root=Path.cwd()
+sys.path.insert(0,str(root/'source'))
 import ota_boot as boot
-from ota import Manager, CHUNK
-
-old = {name: ("ancienne version " + name).encode() for name in boot.FILES}
-new = {name: ("nouvelle version " + name).encode() * 100 for name in boot.FILES}
-manifest = dict(protocol=1, version="1.4.1", commit="a"*40, files=[
-    [name, len(data), hashlib.sha256(data).hexdigest()] for name, data in new.items()])
-journal = Mock(checked=15, fault=False)
-
-
-class Reset(BaseException):
-    pass
-
-
-class Cut(BaseException):
-    pass
-
-
-def reject(fn):
-    try:
-        fn()
-    except (ValueError, OSError):
-        return
-    raise AssertionError("Requête acceptée à tort")
-
-
+from ota import Manager,CHUNK,TIMEOUT
+manifest=json.loads(Path('ota-v2.json').read_text())
+bundle=root/'dist'/('ota-'+manifest['version'])
+data={name:(bundle/name).read_bytes() for name,_,_ in manifest['files']}
+blocks=[(name,offset,b[offset:offset+CHUNK]) for name,b in data.items() for offset in range(0,len(b),CHUNK)]
+total=boot.validate(manifest)
+journal=Mock(checked=15,fault=False)
+clock=0
+time.ticks_ms=lambda:clock
+time.ticks_diff=lambda a,b:a-b
+class Cut(BaseException):pass
+class Reset(BaseException):pass
+sys.modules['machine']=Mock(soft_reset=Mock(side_effect=Reset))
+def raises(exc,fn):
+    try:fn()
+    except exc:return
+    raise AssertionError('Expected '+str(exc))
+def post(op,**kw):
+    return m.handle(dict(op=op,token=m.token,**kw),True,journal)
+def begin(pack=manifest):
+    global m
+    m=Manager('1.6.15')
+    return post('begin',manifest=pack)['received']
+def send(block):
+    name,offset,b=block
+    return post('chunk',name=name,offset=offset,data=base64.b64encode(b).decode())['received']
+def finish():
+    post('finish');post('finish')
+    assert m.received==total and m.phase=='verified'
+def install():
+    post('install')
+    raises(Reset,lambda:m.perform(lambda:None))
+def protect():
+    for path in protected:assert Path(path).read_bytes()==path.encode()
 def reboot():
-    boot.TRIAL, boot.START = False, None
-    with patch.object(time, "ticks_ms", return_value=100, create=True):
-        boot.recover()
-
-
-def active(expected):
-    for name, data in expected.items():
-        with open(name, "rb") as stream:
-            assert stream.read() == data
-    with open("config.py", "rb") as stream:
-        assert stream.read() == b"private config"
-    with open("meters.json", "rb") as stream:
-        assert stream.read() == b"private meters"
-    with open("pcnt-commissioned.flag", "rb") as stream:
-        assert stream.read() == b"1"
-
-
-def setup():
-    boot.TRIAL, boot.START = False, None
-    for name, data in old.items():
-        with open(name, "wb") as stream:
-            stream.write(data)
-    for name, data in (("config.py", b"private config"), ("meters.json", b"private meters"),
-                       ("pcnt-commissioned.flag", b"1")):
-        with open(name, "wb") as stream:
-            stream.write(data)
-
-
-def upload(manager, pack=manifest):
-    token = manager.handle({"op":"begin", "manifest":pack}, True, journal)["token"]
-    for name, data in new.items():
-        for offset in range(0, len(data), CHUNK):
-            manager.handle(dict(op="chunk", token=token, name=name, offset=offset,
-                                data=base64.b64encode(data[offset:offset+CHUNK]).decode()), True, journal)
-    manager.handle(dict(op="finish", token=token), True, journal)
-    return token
-
-
-def arm(manager, op, token=None):
-    manager.handle(dict(op=op, token=token), True, journal)
-    with patch.dict(sys.modules, {"machine": Mock(soft_reset=Mock(side_effect=Reset))}):
-        try:
-            manager.perform(lambda: None)
-        except Reset:
-            return
-    raise AssertionError("Redémarrage non demandé")
-
-
-cwd = os.getcwd()
-try:
-    with tempfile.TemporaryDirectory() as tmp:
-        os.chdir(tmp)
-        setup()
-        m = Manager("1.4.0")
-        invalid = dict(manifest, files=[["config.py", 1, "a"*64]] + manifest["files"][1:])
-        reject(lambda: m.handle(dict(op="begin", manifest=invalid), True, journal))
-        reject(lambda: m.handle(dict(op="begin", manifest=dict(manifest, version="1.3.0")), True, journal))
-        token = m.handle(dict(op="begin", manifest=manifest), True, journal)["token"]
-        first = manifest["files"][0][0]
-        chunk = dict(op="chunk", token=token, name=first, offset=1, data="YQ==")
-        reject(lambda: m.handle(chunk, True, journal))
-        reject(lambda: m.handle(dict(chunk, offset=0, token="bad"), True, journal))
-        reject(lambda: m.handle(dict(op="finish", token=token), True, journal))
-        m.handle(dict(op="cancel"), True, journal)
-        token = upload(m)
-        active(old)
-        reject(lambda: m.handle(dict(op="install", token=token), False, journal))
-        reject(lambda: m.handle(dict(op="install", token=token), True, Mock(checked=7, fault=False)))
-        m.handle(dict(op="install", token=token), True, journal)
-        m.abort_pending("MQTT interrompu")
-        m.perform(lambda: (_ for _ in ()).throw(AssertionError("Redémarrage différé")))
-        assert boot.state() == "idle" and m.action is None and m.phase == "error"
-        active(old)
-        m.handle(dict(op="cancel"), True, journal)
-        token = upload(m)
-        arm(m, "install", token)
-        assert boot.state() == "install"
-        reboot()
-        active(new)
-        assert boot.TRIAL and boot.state() == "trial"
-        with patch.object(time, "ticks_ms", return_value=180100, create=True), patch.object(time, "ticks_diff", side_effect=lambda a,b:a-b, create=True):
-            try:
-                boot.deadline()
-            except RuntimeError:
-                pass
-            else:
-                raise AssertionError("Délai non détecté")
-        boot.healthy()
-        assert boot.state() == "ready"
-        reboot()
-        active(new)
-        arm(Manager("1.4.1"), "rollback")
-        reboot()
-        active(old)
-        assert boot.state() == "idle"
-
-    # Coupure à chacun des renommages d'un fichier actif pendant installation.
-    for cut in range(1, len(boot.FILES)+1):
-        with tempfile.TemporaryDirectory() as tmp:
-            os.chdir(tmp)
-            setup()
-            m = Manager("1.4.0")
-            arm(m, "install", upload(m))
-            rename = os.rename
-            n = [0]
-            def interrupted(src, dest):
-                rename(src, dest)
-                if src == ".ota-replace":
-                    n[0] += 1
-                    if n[0] == cut:
-                        raise Cut()
-            with patch.object(os, "rename", side_effect=interrupted):
-                try:
-                    reboot()
-                except Cut:
-                    pass
-                else:
-                    raise AssertionError("Coupure non simulée")
+    boot.recover();protect()
+protected=['config.py','meters.json','channels-v16.json','pcnt-commissioned.flag','.ota-state']
+def run():
+    global m,clock
+    for name in protected:Path(name).write_bytes(name.encode())
+    reboot()
+    assert begin()==0
+    raises(ValueError,lambda:post('finish'))
+    raises(ValueError,lambda:post('install'))
+    raises(ValueError,lambda:send(blocks[1]))
+    for pack in [dict(manifest,protocol=1),dict(manifest,version='1.6.15'),
+                 dict(manifest,files=[['../a',1,'a'*64]]+manifest['files'][1:])]:
+        raises(ValueError,lambda:begin(pack))
+    with patch.object(os,'statvfs',return_value=(4096,0,0,1)):
+        raises(OSError,begin)
+    done=0
+    for i,block in enumerate(blocks):
+        # Reboot before every block, then lost response after the write.
+        reboot();assert begin()==done
+        done+=len(block[2])
+        assert send(block)==done and send(block)==done
+    reboot();assert begin()==total
+    finish();reboot();assert begin()==total;finish()
+    raises(ValueError,lambda:m.handle(dict(op='install',token=m.token),False,journal))
+    raises(ValueError,lambda:m.handle(dict(op='install',token=m.token),True,Mock(checked=1,fault=False)))
+    post('install');m.abort_pending('MQTT coupé');assert not m.action
+    begin();finish();post('install')
+    m.perform(lambda:(_ for _ in ()).throw(OSError('journal')))
+    assert m.phase=='error' and boot.state()=='idle'
+    begin();finish();post('install')
+    raises(Cut,lambda:m.perform(lambda:(_ for _ in ()).throw(Cut())))
+    reboot();assert not boot.TRIAL and not boot.ACTIVE
+    # Cut just before/after each state rename.
+    rename=os.rename
+    for phase in ('install','trial','ready'):
+        for after in (False,True):
+            boot.mark('idle','');reboot()
+            assert begin()==total;finish();post('install')
+            def cut(a,b):
+                if b!=boot.STATE:return rename(a,b)
+                if after:rename(a,b)
+                raise Cut()
+            if phase!='install':raises(Reset,lambda:m.perform(lambda:None))
+            if phase=='ready':reboot()
+            with patch.object(os,'rename',side_effect=cut):
+                raises(Cut,dict(install=lambda:m.perform(lambda:None),trial=reboot,ready=boot.healthy)[phase])
             reboot()
-            active(new)
-            # Une seconde mise sous tension sans validation restaure l'ancien code.
-            reboot()
-            active(old)
-
-    with tempfile.TemporaryDirectory() as tmp:
-        os.chdir(tmp)
-        setup()
-        m = Manager("1.4.0")
-        token = upload(m)
-        arm(m, "install", token)
-        with open(boot.NEW+"/"+boot.FILES[0], "ab") as stream:
-            stream.write(b"corruption")
-        reboot()
-        active(old)
-        assert boot.state() == "idle"
-
-    with tempfile.TemporaryDirectory() as tmp:
-        os.chdir(tmp)
-        setup()
-        m = Manager("1.4.0")
-        token = upload(m)
-        m.handle(dict(op="install", token=token), True, journal)
-        def fail():
-            raise OSError("journal non confirmé")
-        m.perform(fail)
-        active(old)
-        assert boot.state() == "idle" and m.phase == "error"
-
-    # Un seul octet altéré : SHA-256 invalide, aucun fichier actif modifié.
-    with tempfile.TemporaryDirectory() as tmp:
-        os.chdir(tmp)
-        setup()
-        m = Manager("1.4.0")
-        token = m.handle(dict(op="begin", manifest=manifest), True, journal)["token"]
-        name = boot.FILES[0]
-        data = bytearray(new[name])
-        data[0] ^= 1
-        for offset in range(0, len(data), CHUNK):
-            request = dict(op="chunk", token=token, name=name, offset=offset,
-                           data=base64.b64encode(data[offset:offset+CHUNK]).decode())
-            if offset+CHUNK >= len(data):
-                reject(lambda: m.handle(request, True, journal))
-            else:
-                m.handle(request, True, journal)
-        assert m.phase == "error"
-        active(old)
-finally:
-    os.chdir(cwd)
-print("OK - OTA : transfert, SHA-256, 10 coupures, validation, rollback, protection configuration")
+            if boot.TRIAL:reboot()
+            assert boot.ACTIVE==(boot.SLOTS[0] if phase=='ready' and after else '')
+    boot.mark('idle','');reboot()
+    begin();finish();install();reboot()
+    clock+=180001;raises(RuntimeError,boot.deadline)
+    reboot();assert not boot.ACTIVE and 'Retour' in boot.HISTORY[0]
+    # Damaged final file and partial page, including a cut in a block.
+    folder=Path(boot.inactive())
+    damaged=folder/blocks[-1][0]
+    damaged.write_bytes(b'X'*len(data[blocks[-1][0]]))
+    assert begin()==total-len(data[blocks[-1][0]])
+    post('cancel');begin()
+    send(blocks[0]);clock+=TIMEOUT
+    assert m.status()['phase']=='paused' and not m.token
+    assert begin()==CHUNK
+    partial=folder/blocks[0][0]
+    with partial.open('ab') as f:f.write(b'torn')
+    reboot();assert begin()==0
+    name,offset,b=blocks[0];send((name,offset,b'X'*len(b)))
+    for block in blocks[1:]:
+        if block[0]!=name:break
+        if block[1]+len(block[2])==len(data[name]):
+            raises(ValueError,lambda:send(block));break
+        send(block)
+    assert m.phase=='error' and begin()==0
+    for block in blocks:send(block)
+    finish();install();reboot()
+    assert boot.TRIAL and boot.verify(boot.ACTIVE)==manifest
+    boot.healthy();reboot()
+    assert boot.ACTIVE==boot.SLOTS[0] and not boot.TRIAL
+    # Next installation writes B only. Rollback keeps A intact.
+    begin(dict(manifest,version='1.6.17'))
+    for block in blocks:send(block)
+    finish();install();reboot();assert boot.ACTIVE==boot.SLOTS[1]
+    reboot();assert boot.ACTIVE==boot.SLOTS[0] and boot.verify(boot.ACTIVE)==manifest
+    # Intervention pendant le lancement, avant que l'application ne valide.
+    import gc
+    path=sys.path[:]
+    old=boot.ACTIVE
+    boot.mark("install",old,boot.SLOTS[1])
+    fake=Mock(PROJECT_VERSION="1.6.17")
+    fake.main.side_effect=MemoryError("simulation")
+    with patch.dict(sys.modules,{"app":fake}),patch.object(gc,'mem_free',return_value=64000,create=True):
+        raises(Reset,boot.launch)
+        assert sys.path[0]=="/"+boot.SLOTS[1] and fake.main.called
+    sys.path[:]=path
+    reboot()
+    assert boot.ACTIVE==old and "MemoryError" in str(boot.HISTORY)
+    # Chaque fichier du lot d'essai doit bloquer le démarrage si corrompu.
+    for name in data:
+        file=Path(boot.SLOTS[1])/name
+        file.write_bytes(data[name][:-1])
+        boot.mark("install",old,boot.SLOTS[1])
+        reboot();raises(ValueError,boot.activate_cache);reboot()
+        assert boot.ACTIVE==old
+        file.write_bytes(data[name])
+    # Corruption du lot déjà validé, repli sur la base USB.
+    (Path(old)/"app.mpy").write_bytes(b"bad")
+    boot.activate_cache()
+    assert not boot.ACTIVE and boot.state()=="idle"
+    assert len(boot.HISTORY)<=5
+    print('OK',len(blocks),'blocks',total,'bytes, interruptions, duplicates, expiry, SHA, two slots')
+with tempfile.TemporaryDirectory() as d:
+    os.chdir(d)
+    try:run()
+    finally:os.chdir(root)

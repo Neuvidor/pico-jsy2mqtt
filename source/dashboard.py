@@ -92,7 +92,7 @@ class DeferredOTA:
             return self.manager.status()
         return dict(protocol=ota_boot.PROTOCOL, phase="idle", received=0,
                     total=0, error="", rollback=ota_boot.state()=="ready",
-                    trial=ota_boot.TRIAL, version=self.version)
+                    trial=ota_boot.TRIAL, version=self.version, history=ota_boot.HISTORY)
 
     def handle(self, *args):
         if self.manager is None:
@@ -184,6 +184,8 @@ class Dashboard:
             self.health.http_end(max(0, self.elapsed(self.now(), stream.start)))
 
     def poll(self, raw, mqtt, cache):
+        if getattr(self,"ota",None) and self.ota.manager:
+            self.ota.manager.expire()
         from restore import would_block
         if self.server is None and not self.listen():
             return
@@ -335,7 +337,7 @@ class Dashboard:
         if method == b"GET" and path == b"/":
             if health is not None:
                 health.http_last_status = 200
-            filename = "index.html"
+            filename = ota_boot.ACTIVE + "/index.html" if ota_boot.ACTIVE else "index.html"
             encoding = ""
             cached = getattr(ota_boot, "GZIP_PAGE", None)
             if cached:
@@ -359,6 +361,8 @@ class Dashboard:
             if health is None:
                 return self.reply(client, "503 Service Unavailable", b"{}")
             result = health.details()
+            if getattr(self,"ota",None):
+                result["ota"] = self.ota.status()
             result["http_previous"] = getattr(self,"last_transfer",None)
             if getattr(self,"modbus",None):
                 result["uart"] = self.modbus.diagnostics()
