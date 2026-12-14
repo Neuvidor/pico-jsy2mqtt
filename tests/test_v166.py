@@ -5,12 +5,14 @@ sys.path.insert(0,"source")
 import restore
 import select
 from dashboard import HttpSocket
+sys.modules.setdefault("ustruct",struct)
 from modbus_lib import ModbusJSY
 from test_restore import boot, Memory
 from test_nvs import FakeNVS
 import index_store as store
 import channels, meters
 import socket
+restore.time=time
 
 class FakeSocket:
     def __init__(self, incoming=b"", blocked=0):
@@ -166,3 +168,148 @@ with patch.object(time,"ticks_ms",side_effect=lambda:clock[0],create=True), patc
         finally:
             os.chdir(cwd)
 print("OK - 100 CONNACK muets, TCP non bloquant, HTTP partiel, service local, Wi-Fi et cache JSY")
+
+# Intégration du chemin de production (pas l'adaptateur umqtt historique).
+def frame(op, body):
+    return bytes((op,))+restore.encode_length(len(body))+body
+
+class Broker:
+    def __init__(self):
+        self.retained={}
+        self.sessions=[]
+        self.published=[]
+        self.main_silent=1
+        self.restore_silent=1
+    def open(self,*args):
+        sock=BrokerSocket(self)
+        self.sessions.append(sock)
+        return sock
+
+class BrokerSocket(FakeSocket):
+    def __init__(self,broker):
+        super().__init__()
+        self.broker=broker
+        self.tx=bytearray()
+        self.part=37
+    def send(self,data):
+        n=super().send(data)
+        self.tx.extend(data[:n])
+        while len(self.tx)>=2:
+            size=0
+            offset=1
+            shift=0
+            while offset<len(self.tx):
+                b=self.tx[offset]
+                offset+=1
+                size|=(b&127)<<shift
+                if b<128: break
+                shift+=7
+            else: break
+            if len(self.tx)<offset+size: break
+            op=self.tx[0]
+            body=bytes(self.tx[offset:offset+size])
+            del self.tx[:offset+size]
+            self.packet(op,body)
+        return n
+    def packet(self,op,body):
+        b=self.broker
+        if op==0x10:
+            restore_session=b"-restore" in body
+            if restore_session and b.restore_silent:
+                b.restore_silent-=1
+                return
+            if not restore_session and b.main_silent:
+                b.main_silent-=1
+                return
+            self.incoming.extend(b"\x20\x02\0\0")
+        elif op==0x82:
+            pid=body[:2]
+            at=2
+            topics=[]
+            while at<len(body):
+                n=int.from_bytes(body[at:at+2],"big")
+                topics.append(body[at+2:at+2+n])
+                at+=n+3
+            self.incoming.extend(frame(0x90,pid+bytes(len(topics))))
+            for topic in topics:
+                if topic in b.retained:
+                    self.incoming.extend(frame(0x31,restore.mqtt_string(topic)+b.retained[topic]))
+        elif op==0xc0:
+            self.incoming.extend(b"\xd0\0")
+        elif op in (0x30,0x31,0x33):
+            n=int.from_bytes(body[:2],"big")
+            topic=body[2:2+n]
+            start=2+n
+            if op==0x33:
+                self.incoming.extend(frame(0x40,body[start:start+2]))
+                start+=2
+            value=body[start:]
+            b.published.append((topic,value))
+            if value:
+                b.retained[topic]=value
+            else:
+                b.retained.pop(topic,None)
+        else:
+            raise AssertionError("Trame inattendue "+str(op))
+
+with tempfile.TemporaryDirectory() as tmp, patch.object(time,"ticks_ms",side_effect=lambda:clock[0],create=True), patch.object(time,"ticks_diff",side_effect=lambda a,b:a-b,create=True), patch.object(time,"sleep_ms",side_effect=sleep,create=True), patch("select.poll",side_effect=Poll):
+    cwd=os.getcwd()
+    os.chdir(tmp)
+    try:
+        store.MARKER="marker"
+        nvs=FakeNVS()
+        j=store.nvs_rtc(Memory(),store.FlashBackup("old"),nvs)
+        with patch.dict(sys.modules,{"machine":Mock()}):
+            j.attach(boot(Memory()).counters)
+        j.restore((199,10,20,30))
+        assert j.flash_tick(clock[0])
+        j=store.nvs_rtc(Memory(),store.FlashBackup("old"),FakeNVS(nvs.durable))
+        with patch.dict(sys.modules,{"machine":Mock()}):
+            j.attach(boot(Memory()).counters)
+        broker=Broker()
+        prefix=b"JSY-MK-194G/"
+        for i,count in enumerate(j.saved,1):
+            base=prefix+("pulse/%d/"%i).encode()
+            broker.retained[base+b"raw_count"]=str(count).encode()
+            broker.retained[base+b"revision"]=b"7:"+str(count).encode()+b":"+b"a"*32
+        app["supervise"].__globals__.update(MQTT_BROKER="192.168.1.83",DEBUG=False)
+        wlan=Mock()
+        wlan.isconnected.return_value=True
+        wlan.ifconfig.return_value=("192.168.1.228","","","")
+        wlan.config.return_value=bytes.fromhex("001122334455")
+        wlan.status.return_value=-62
+        web=Mock(rows=channels.defaults(),meter_rows=meters.defaults(),ota=None,sync_pending=False)
+        measurements={"frequency":50}
+        for i in (1,2):
+            for field in ("voltage","current","power","power_factor","energy_pos","energy_neg"):
+                measurements["ch%d_%s"%(i,field)]=i*10
+        class StopTest(BaseException): pass
+        bus=Mock()
+        def measure():
+            n=bus.read_data.call_count
+            if n==30:
+                j.counters[0].hw.value.return_value=1
+                j.checkpoint(object())
+            if n>165:
+                raise StopTest()
+            return measurements.copy()
+        bus.read_data.side_effect=measure
+        with patch("socket.socket",side_effect=broker.open):
+            try:
+                app["supervise"](wlan,bus,j.counters,web,j,cooperative=True)
+            except StopTest:
+                pass
+        assert broker.main_silent==broker.restore_silent==0
+        assert j.checked==15 and j.saved[0]==200
+        assert broker.retained[prefix+b"pulse/1/raw_count"]==b"200"
+        assert broker.retained[prefix+b"system/status"]==b"online"
+        assert broker.retained[prefix+b"pulse/status"]==b"online"
+        assert broker.retained[prefix+b"system/version"]==b"1.6.6"
+        assert len(broker.retained)==51, len(broker.retained)
+        assert any(not row.args[1] for row in web.poll.call_args_list)
+        assert any(row.args[1] for row in web.poll.call_args_list)
+        assert web.poll.call_count>=165
+        assert len(broker.sessions)>=4
+    finally:
+        os.chdir(cwd)
+print("OK - supervise production: reprise de deux brokers muets, index 200, HTTP maintenu et 51 topics")

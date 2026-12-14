@@ -521,7 +521,7 @@ class LocalService:
         self.wlan, self.modbus, self.counters = wlan, modbus, counters
         self.web, self.journal, self.health, self.cache = web, journal, health, cache
         self.raw = {}
-        self.read_at = self.web_at = self.wifi_at = None
+        self.read_at = self.web_at = self.wifi_at = self.persist_at = self.wifi_started = None
         self.retry_ms = 1000
         self.connected = False
         self.mqtt = False
@@ -538,7 +538,7 @@ class LocalService:
         # wlan.connect déclenche l'association; jamais de boucle sleep(1 s).
         if self.wlan.isconnected():
             self.retry_ms = 1000
-            self.wifi_at = None
+            self.wifi_at = self.wifi_started = None
             if not self.connected:
                 print("Wi-Fi connecté", self.wlan.ifconfig())
             self.connected = True
@@ -549,7 +549,13 @@ class LocalService:
             self.wifi_at = now
             self.retry_ms = min(30000, self.retry_ms*2)
             try:
-                if self.wlan.status() != network.STAT_CONNECTING:
+                connecting = self.wlan.status() == network.STAT_CONNECTING
+                if connecting and self.wifi_started is None:
+                    self.wifi_started = now
+                if not connecting or time.ticks_diff(now, self.wifi_started) >= 30000:
+                    if connecting:
+                        self.wlan.disconnect()
+                    self.wifi_started = now
                     self.wlan.connect(WIFI_SSID, WIFI_PASSWORD)
             except OSError as error:
                 print("Wi-Fi :", error)
@@ -559,9 +565,10 @@ class LocalService:
         now = time.ticks_ms()
         prev = self.health.stage if self.health else None
         try:
-            if self.journal is not None:
+            if self.journal is not None and (self.persist_at is None or time.ticks_diff(now, self.persist_at) >= 250):
                 if self.health:
                     self.health.step("nvs")
+                self.persist_at = now
                 self.journal.flash_tick(now)
             if self.read_at is None or time.ticks_diff(now, self.read_at) >= READ_INTERVAL:
                 if self.health:
@@ -669,7 +676,6 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
                 if service:
                     service.mqtt = True
                     retry_at = None
-                    retry_ms = 1000
                 if health:
                     health.connections += 1
                 if journal is not None:
@@ -815,6 +821,8 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
                 if web and getattr(web, "sync_pending", False):
                     web.sync_pending = False
                 failures = 0
+                if service:
+                    retry_ms = 1000
                 if health:
                     health.step("ota_validate")
                 ready = ready_for(True, journal, pulse_rows)
@@ -864,6 +872,7 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
                 if service:
                     service.mqtt = False
                     retry_at = time.ticks_ms()
+                    retry_ms = min(30000, retry_ms*2)
 
         if client is None:
             if service:

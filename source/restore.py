@@ -56,8 +56,6 @@ class CoopSocket:
         if time.ticks_diff(time.ticks_ms(), start) >= budget:
             raise OSError(110)
         self.service()
-        if time.ticks_diff(time.ticks_ms(), start) >= budget:
-            raise OSError(110)
 
     def _wait(self, flags, start, budget):
         import select
@@ -71,6 +69,9 @@ class CoopSocket:
                     raise OSError("Socket interrompue")
                 if ev & flags:
                     return
+            # Si le service local a consommé le budget, ne pas attendre davantage.
+            if time.ticks_diff(time.ticks_ms(), start) >= budget:
+                raise OSError(110)
             time.sleep_ms(5)
 
     def connect(self, address, budget=3000):
