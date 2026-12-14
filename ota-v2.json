@@ -1,12 +1,12 @@
 {
   "protocol": 2,
-  "version": "1.6.16",
-  "commit": "2306cecb7d7870a79313af5f8ef0360623878e66",
+  "version": "1.6.17",
+  "commit": "eb59fb61bee83e3863c867667460b33c7199f66e",
   "files": [
     [
       "app.mpy",
-      19103,
-      "0028068d9df0a142087be8c702e6385dc8f24a788118d085f2c559dddff3cb46"
+      19270,
+      "3cfbc4c0aebf04e704cb9f979ab56d581201e314b4f82ca701cd62b941738b51"
     ],
     [
       "channels.mpy",
@@ -15,8 +15,8 @@
     ],
     [
       "dashboard.mpy",
-      8077,
-      "59f5cc649d8c1ba2afa1510738598eea8c14ee8915093d74636ec4429102940e"
+      8411,
+      "d2a0366cb14fdb87168f2702063ca2c7b5c0c08642240770fb01fb1e920f35e7"
     ],
     [
       "index_store.mpy",
@@ -25,8 +25,8 @@
     ],
     [
       "meters.mpy",
-      2992,
-      "c4835b2759b2bbf66b6157eb8a9c2c27b86e81242c489d9036c453e904a580e8"
+      4200,
+      "b1293c0d63e210dfe7db7ef1cdcbbd5b668e0db4e590581d2ec73b13b2c53c86"
     ],
     [
       "modbus_lib.mpy",
@@ -50,14 +50,14 @@
     ],
     [
       "index.html.gz",
-      12492,
-      "8a4044e390b95d3f51f238948bfceb663326f625eef1ae88eb5ebab6ba3493f1"
+      14345,
+      "e388644761178dcaa2b797ffb6dd9312ab86fd195ea7e2c39c98a87c15793487"
     ],
     [
       "index.html",
-      34084,
-      "7dc1ba2769c87529588c275e990fad481f7948fa82fd099ff4402d5b345c33d7"
+      40661,
+      "3d5fafffd62d8f15896e71c97d0138626bf0731f8cca5613a6fa3d2cf76f6eeb"
     ]
   ],
-  "blob": "d92c85a0dd8f1b7e4336698138c265127714204f"
+  "blob": "a5d476dbcd2bce2c862123ace48bacf8486f075e"
 }
