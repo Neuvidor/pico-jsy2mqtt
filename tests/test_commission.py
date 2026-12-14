@@ -5,7 +5,7 @@ from test_restore import ACK, boot, Memory, reader, partial, complete, frame
 import restore
 import index_store
 
-version = "1.6.12"
+version = "1.6.13"
 topic = b"JSY-MK-194G/system/version"
 body = bytes([0, len(topic)]) + topic + version.encode()
 probe = b"\x90\x03\x00\x02\x00" + bytes([0x31, len(body)]) + body
@@ -23,7 +23,7 @@ def test_commission():
     memory = Memory()
     j = boot(memory)
     for invalid in [b"", ACK, ACK+probe, ACK[:-1]+b"\x80"+probe+pong,
-                    empty.replace(b"1.6.12", b"1.2.3"), ACK+pong]:
+                    empty.replace(b"1.6.13", b"1.2.3"), ACK+pong]:
         scan(j, empty, 1)
         scan(j, invalid, 31000)
         assert j.empty_since is None and not j.ready

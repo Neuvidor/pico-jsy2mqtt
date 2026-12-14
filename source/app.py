@@ -5,7 +5,7 @@ import time
 import gc
 from config import *
 
-PROJECT_VERSION = "1.6.12"
+PROJECT_VERSION = "1.6.13"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 DEBUG_MQTT = globals().get("DEBUG_MQTT", False)
@@ -119,6 +119,12 @@ def indicate_batch():
     led_timer.init(mode=Timer.ONE_SHOT, period=50, callback=led_ready)
 
 
+def delivered(client):
+    service = getattr(client, "service", None)
+    if isinstance(service, LocalService):
+        service.delivered()
+
+
 def confirmed(client, key, payload, literal=False):
     """Un seul PUBLISH QoS 1 en vol, délai de socket conservé pendant PUBACK."""
     import struct
@@ -132,13 +138,15 @@ def confirmed(client, key, payload, literal=False):
         raise OSError("Publication MQTT incomplète")
     if read_exact(client.sock, 4) != b"\x40\x02" + pid:
         raise OSError("Acquittement MQTT invalide")
+    delivered(client)
 
 
 def retained(client, key, payload):
     client.publish(mqtt_topic(key), payload, retain=True)
+    delivered(client)
 
 
-def publish_metadata(client, wlan, rows, meter_rows, cache, network_refresh=False):
+def publish_metadata(client, wlan, rows, meter_rows, cache, network_refresh=False, limit=None):
     """Métadonnées retained, distinctes du cache des mesures et des index."""
     values = {}
     if network_refresh:
@@ -174,6 +182,10 @@ def publish_metadata(client, wlan, rows, meter_rows, cache, network_refresh=Fals
         if key not in cache or cache[key] != value:
             retained(client, key, str(value).encode())
             cache[key] = value
+            if limit is not None:
+                limit -= 1
+                if not limit:
+                    return
 
 
 def clear_disabled_pulses(client, rows, cache, journal):
@@ -365,6 +377,7 @@ class Health:
         self.error_stage = ""
         self.error_errno = None
         self.mqtt_errors = 0
+        self.mqtt_message = ""
         self.http_requests = self.http_errors = self.http_empty = 0
         self.http_route = ""
         self.http_last_error = ""
@@ -471,6 +484,7 @@ class Health:
             self.step(previous)
 
     def mqtt_fault(self, error):
+        self.mqtt_message = str(error)[:128] or type(error).__name__
         self.sample_native(time.ticks_ms(), True)
         self.event(self.stage, self.errno(error))
         print("MQTT fault", self.stage, self.errno(error), "idf", self.native["free"], "largest", self.native["largest"])
@@ -571,7 +585,7 @@ class Health:
                             for i, name in enumerate(self.STAGES) if self.stage_count[i]},
                     gc=dict(count=self.gc_count, last_ms=self.gc_last, max_ms=self.gc_max,
                             ram_after=self.gc_free, ram_after_min=self.gc_min, allocated=self.gc_alloc),
-                    mqtt=dict(errors=self.mqtt_errors, stage=self.error_stage, errno=self.error_errno),
+                    mqtt=dict(errors=self.mqtt_errors, stage=self.error_stage, errno=self.error_errno, message=self.mqtt_message),
                     http=dict(requests=self.http_requests, errors=self.http_errors, empty=self.http_empty,
                               write_errors=self.http_write_errors, route=self.http_route,
                               last_status=self.http_last_status, error=self.http_last_error,
@@ -619,22 +633,34 @@ class LocalService:
         self.web, self.journal, self.health, self.cache = web, journal, health, cache
         self.raw = {}
         self.bus_poll = modbus.poll
-        self.net_local_ms = 0
+        self.sent_in_slice = 0
         self.read_at = self.web_at = self.wifi_at = self.persist_at = self.wifi_started = None
         self.connected = False
         self.mqtt = False
         self.suspended = False
-        self.budget_at = None
         self.rows = self.meter_rows = None
         self.off_at = self.failed_at = self.down_at = self.log_at = None
         self.cool_at = None
         self.phase = "idle"
 
     def begin(self):
-        self.budget_at = time.ticks_ms()
-        self.net_local_ms = 0
+        self.sent_in_slice = 0
         self.rows = self.web.rows if self.web else None
         self.meter_rows = self.web.meter_rows if self.web else None
+
+    def delivered(self):
+        # Appelé uniquement après envoi complet (après PUBACK pour QoS 1).
+        if self.suspended:
+            return
+        self.sent_in_slice += 1
+        if self.sent_in_slice >= 3:
+            self.sent_in_slice = 0
+            time.sleep_ms(1)
+            self()
+            if self.health:
+                stage = self.health.stage
+                self.health.progress()
+                self.health.step(stage)
 
     def timeout(self, error):
         if not self.health:
@@ -793,15 +819,8 @@ class LocalService:
                 self.health.step(prev)
 
     def __call__(self):
-        # Le budget cumulé d'une séquence réseau empêche 50 délais successifs.
-        # Chaque socket a également son propre délai absolu.
-        now = time.ticks_ms()
-        if self.budget_at is not None:
-            elapsed = time.ticks_diff(now, self.budget_at)
-            if elapsed >= 12000:
-                raise OSError("Limite globale réseau et services locaux")
-        if self.budget_at is not None and elapsed - self.net_local_ms >= 8000:
-            raise OSError("Budget réseau cumulé dépassé")
+        # CoopSocket borne chaque opération. Le coût des messages déjà livrés
+        # ne réduit pas le délai du message suivant.
         if not self.wlan.isconnected():
             self.connected = False
             if self.web:
@@ -809,7 +828,6 @@ class LocalService:
             raise OSError("Wi-Fi interrompu")
         if not self.suspended:
             self.tick()
-            self.net_local_ms += max(0, time.ticks_diff(time.ticks_ms(), now))
             # Un changement de configuration pendant un envoi invalide le lot.
             # Fermer la session et refaire le lot avec les nouvelles lignes.
             if self.web and (self.rows is not self.web.rows or self.meter_rows is not self.web.meter_rows):
@@ -964,6 +982,12 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
                     else:
                         from restore import recover
                         recover(mqtt_client("-restore", service), MQTT_TOPIC_BASE, journal, PROJECT_VERSION)
+            if service and recovery is not None and announce:
+                # Laisser avancer la lecture retained avant le premier lot.
+                # Le scan est borné dans restore.py. UART, PCNT et HTTP restent servis.
+                service.tick()
+                time.sleep_ms(10)
+                continue
             if local:
                 if health:
                     health.step("nvs")
@@ -1039,10 +1063,6 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
                     health.step("mqtt_values")
                 publish_batch(client, data, active, last_values, journal)
                 if health:
-                    health.step("mqtt_metadata")
-                publish_metadata(client, wlan, active, pulse_rows,
-                                 metadata_cache, refresh_network)
-                if health:
                     health.step("mqtt_status")
                 if valid and not js_online:
                     retained(client, "modbus/status", b"online")
@@ -1064,6 +1084,12 @@ def supervise(wlan, modbus, counters=(), web=None, journal=None, health=None, co
                 if announce:
                     retained(client, "status", b"online")
                     announce = False
+                # Les métadonnées ne retardent ni les index ni les statuts.
+                # Une nouvelle passe n'envoie que les clés restantes ou modifiées.
+                if health:
+                    health.step("mqtt_metadata")
+                publish_metadata(client, wlan, active, pulse_rows,
+                                 metadata_cache, refresh_network, 3 if service else None)
                 if web and getattr(web, "sync_pending", False):
                     web.sync_pending = False
                 failures = 0
