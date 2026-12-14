@@ -25,7 +25,7 @@ def factor(weight):
         raise ValueError("Coefficient décimal positif requis")
     d = len(parts[1]) if len(parts) == 2 else 0
     n = int("".join(parts))
-    if d > 9 or not 0 < n <= 1000000000 * 10**d:
+    if d > 9 or not 0 <= n <= 1000000000 * 10**d:
         raise ValueError("Coefficient hors limites")
     return n, d
 
@@ -48,6 +48,8 @@ def validate_row(row):
     if type(row["enabled"]) is not bool:
         raise ValueError("Activation invalide")
     n, d = factor(row["weight"])
+    if not n and row["enabled"]:
+        raise ValueError("Coefficient nul sur une voie active")
     # Normalisation sans flottants, en conservant la précision choisie.
     row["weight"] = decimal(n, d)
     return row
@@ -124,6 +126,12 @@ def edit(rows, request):
         return None
     result = rows[:]
     result[i] = validate_row(request["row"])
+    # Préserver les anciens coefficients hors plage lors des autres éditions.
+    if result[i]["weight"] != rows[i]["weight"]:
+        n, d = factor(request["row"]["weight"])
+        if d > 3 or len(request["row"]["weight"].split(".")[0]) > 4:
+            raise ValueError("Coefficient de 0.000 à 9999.999")
+        result[i]["weight"] = decimal(n * 10**(3-d), 3)
     return result
 
 

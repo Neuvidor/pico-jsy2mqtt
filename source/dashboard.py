@@ -378,6 +378,8 @@ class Dashboard:
                           sync_pending=getattr(self, "sync_pending", False))
             meter_rows = getattr(self, "meter_rows", None)
             if meter_rows is not None:
+                from config import PULSE_INPUTS
+                result["gpios"] = [p[0] for p in PULSE_INPUTS]
                 result["meters"] = meter_rows
                 result["data"] = meters.visible(meters.apply(result["data"], meter_rows), meter_rows)
                 result["meter_counts"] = [str(raw["pulse/%d/count" % (i+1)])
@@ -469,6 +471,10 @@ class Dashboard:
                 cache.clear()
                 self.sync_pending = True
             return self.reply(client, "200 OK", b"{}")
+        if type(request) is dict:
+            if channels.validate(request.get("before")) != self.rows:
+                return self.reply(client, "409 Conflict", b"{}")
+            request = request.get("rows")
         rows = channels.validate(request)
         if rows != self.rows:
             channels.save(rows)

@@ -1,8 +1,8 @@
 """Depuis la racine avec Playwright et Chromium. Réseau simulé."""
 import os, json, gzip, zipfile, shutil
 from playwright.sync_api import sync_playwright
-with zipfile.ZipFile('dist/JSY-1.6.14-USB.zip') as z:
-    html=gzip.decompress(z.read('mpy1614/index.html.gz'))
+with zipfile.ZipFile('dist/JSY-1.6.15-USB.zip') as z:
+    html=gzip.decompress(z.read('mpy1615/index.html.gz'))
     assert html==z.read('index.html')==open('source/index.html','rb').read()
 manifest=json.load(open('ota-manifest.json'))
 with sync_playwright() as pw:
@@ -23,7 +23,7 @@ with sync_playwright() as pw:
                 if version=='offline':return r.abort()
                 return r.fulfill(json=dict(manifest,version=version),headers={'Access-Control-Allow-Origin':'*'})
             if req.url=='http://esp/':return r.fulfill(body=html,content_type='text/html')
-            r.fulfill(json=dict(version='1.6.14',storage='rtc',ota=dict(protocol=1),data=dict(frequency=50),rows=[],mqtt=True,ota_ready=True,editable=True))
+            r.fulfill(json=dict(version='1.6.15',storage='rtc',ota=dict(protocol=1),data=dict(frequency=50),rows=[],mqtt=True,ota_ready=True,editable=True))
         p.route('**/*',serve)
         p.goto('http://esp/')
         p.wait_for_function('!!state',timeout=3000)
@@ -36,7 +36,7 @@ with sync_playwright() as pw:
         assert button.bounding_box()['x']>p.locator('#otaAvailable').bounding_box()['x']
         assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
         for i in range(50):
-            version='1.6.14' if i%2==0 else '1.6.15'
+            version='1.6.15' if i%2==0 else '1.6.16'
             button.click();done()
             assert ('à jour.' if i%2==0 else 'Se connecter') in p.inner_text('#otaMessage')
             assert p.is_disabled('#otaUpdate')
@@ -45,7 +45,7 @@ with sync_playwright() as pw:
         for version,msg in [('offline','impossible'),('bad','invalide')]:
             button.click();done()
             assert msg in p.inner_text('#otaMessage') and p.inner_text('#otaChecked')==stamp
-            assert p.inner_text('#otaAvailable')=='v1.6.15' and p.is_hidden('#otaUpdate')
+            assert p.inner_text('#otaAvailable')=='v1.6.16' and p.is_hidden('#otaUpdate')
         version='wait'
         p.evaluate('()=>{otaRefresh.click();otaRefresh.click()}')
         p.wait_for_timeout(100)

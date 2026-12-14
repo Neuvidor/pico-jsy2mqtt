@@ -4,9 +4,9 @@ from unittest.mock import patch, Mock
 from test_http169 import Link, Dashboard, page
 import ota_boot, gc
 with tempfile.TemporaryDirectory() as d:
-    with zipfile.ZipFile("../dist/JSY-1.6.14-USB.zip") as z:
-        ota_boot.GZIP_PAGE = z.extract("mpy1614/index.html.gz",d)
-    w=Dashboard(0,"","rtc","1.6.14")
+    with zipfile.ZipFile("../dist/JSY-1.6.15-USB.zip") as z:
+        ota_boot.GZIP_PAGE = z.extract("mpy1615/index.html.gz",d)
+    w=Dashboard(0,"","rtc","1.6.15")
     w.server.close()
     w.server=Mock()
     w.now=lambda:now

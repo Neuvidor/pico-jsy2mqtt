@@ -1,20 +1,26 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.6.14 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.6.15 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
 
-## V1.6.14 · Actualisation OTA sans connexion administrateur
+## V1.6.15 · Paramètres en tableaux
+
+Lecture libre, édition après connexion. Enregistrer applique les réglages JSY puis chaque compteur modifié, avec contrôle de concurrence et bilan en cas d’interruption. Les écritures sont successives. Annuler abandonne les changements locaux. Initialiser un index absent reste une opération séparée.
+
+Coefficient de 0.000 à 9999.999 par pas de 0.001, zéro seulement si désactivé. Les anciennes valeurs hors plage sont conservées sans arrondi jusqu’à modification. Une ancienne version ne sait pas relire un coefficient nul. Remettre une valeur positive avant toute rétrogradation manuelle.
+
+## Actualisation OTA sans connexion administrateur
 
 Dans Maintenance, le bouton ↻ relit le manifeste depuis le navigateur sous 10 secondes maximum. En cas d’échec, la dernière vérification réussie reste visible dans la page et l’installation est désactivée. Seul un administrateur peut installer une version supérieure.
 
-[Archive USB précompilée](dist/JSY-1.6.14-USB.zip) · [Rejeu des 414 interruptions et résultats](docs/rejeu-1.6.13.md)
+[Archive USB précompilée](dist/JSY-1.6.15-USB.zip) · [Rejeu des 414 interruptions et résultats](docs/rejeu-1.6.13.md)
 
-Pour une carte déjà configurée en V1.6.13 sous MicroPython ESP32 1.27.0, extraire le ZIP puis lancer depuis le dossier extrait. Conserver boot.py, config.py et le journal. Fermer toute autre session série avant le transfert.
+Pour une carte déjà configurée en V1.6.14 sous MicroPython ESP32 1.27.0, extraire le ZIP puis lancer depuis le dossier extrait. Conserver boot.py, config.py et le journal. Fermer toute autre session série avant le transfert.
 
 ```powershell
-py -m mpremote connect COM7 fs cp app.py channels.py dashboard.py index.html index_store.py meters.py modbus_lib.py ota.py pulses.py restore.py :/ + fs cp -r mpy1614 :/ + fs cp ota_boot.py main.py :/ + reset + repl
+py -m mpremote connect COM7 fs cp app.py channels.py dashboard.py index.html index_store.py meters.py modbus_lib.py ota.py pulses.py restore.py :/ + fs cp -r mpy1615 :/ + fs cp ota_boot.py main.py :/ + reset + repl
 ```
 
-La version USB est en validation sur carte. La V1.6.14 est disponible en OTA. Le démarrage sur ESP32 après transfert OTA reste à valider. En cas de manque de mémoire au démarrage, utiliser l’archive USB précompilée. Le transfert OTA de sources seules ne livre pas le cache précompilé. Construction avec python tools/build_mpy1614.py et mpy-cross 1.27.0.
+La version USB est en validation sur carte. La V1.6.15 est disponible en OTA. Le démarrage sur ESP32 après transfert OTA reste à valider. En cas de manque de mémoire au démarrage, utiliser l’archive USB précompilée. Le transfert OTA de sources seules ne livre pas le cache précompilé. Construction avec python tools/build_mpy1615.py et mpy-cross 1.27.0.
 
 ## V1.6.12 · Validation USB
 

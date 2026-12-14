@@ -34,8 +34,6 @@ nav h2,nav aside{display:none}
 #status.offline{display:block;color:#ffb598}
 #pulses .line{overflow-wrap:anywhere}
 dialog{overflow:auto}dialog button{min-height:46px;overflow-wrap:anywhere}
-#settings button{display:block;width:100%;margin-top:12px}
-#settings button:last-child{color:#44e7c1}
 .line>*{min-width:0;overflow-wrap:anywhere}
 .card{display:flex;flex-direction:column;align-items:stretch}
 .card .line{width:100%}
@@ -92,8 +90,6 @@ canvas{display:block;min-width:0}
 #cards,#pulses{grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))}
 #pulses{display:grid;gap:12px;background:none;border:0;padding:0}
 nav button.active{color:#49e3c2;background:#153143}nav button:disabled{opacity:.55}
-#paramList{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))}
-#paramList button{text-align:left;display:flex;justify-content:space-between;align-items:center;gap:8px}
 #paramList button small{white-space:nowrap}button:disabled{opacity:.5;cursor:default}
 #maintenance{max-width:620px}#otaProgress{width:100%;height:18px;accent-color:#38e2bf}
 #otaPercent{font-variant-numeric:tabular-nums;color:#44e7c1}
@@ -104,6 +100,41 @@ nav button.active{color:#49e3c2;background:#153143}nav button:disabled{opacity:.
 #otaRefresh:disabled{opacity:.65;cursor:wait}
 @media(prefers-reduced-motion:no-preference){#otaRefresh[aria-busy=true] span{animation:rotateOTA 1s linear infinite}}
 @keyframes rotateOTA{to{transform:rotate(360deg)}}
+#settings button{width:auto;margin:0;padding:10px;border-radius:10px;font-size:14px}
+#settings #saveAll{background:#45dfbf;color:#071523;font-weight:bold}
+#toolbar{position:sticky;top:0;z-index:3;background:#08121c;padding:10px 0;border-bottom:1px solid #264153}
+#toolbar h2{margin:0;flex-wrap:wrap}
+#toolbar h2 span{margin-left:auto;display:flex;gap:6px}
+#toolbar small{font-size:13px}
+#feedback{color:#56e6ce;overflow-wrap:anywhere}
+#paramList h3{margin:24px 0 10px;display:flex;align-items:center;justify-content:space-between;font-size:17px}
+#paramList h3 small{font-size:13px;color:#52dec4}
+#paramList table{border-spacing:0;width:100%;background:#102131;border-radius:14px;margin-bottom:8px;font-size:14px}
+#paramList td,#paramList th{padding:10px 6px;text-align:left;border-bottom:1px solid #284253;overflow-wrap:anywhere}
+#paramList th{color:#aec5d5;font-size:13px}
+#paramList input,#paramList select{margin:0;border-radius:8px;padding:8px;min-width:0;font-size:15px}
+#paramList input[type=checkbox]{margin:4px;cursor:pointer}
+#paramList input[name=name]{min-width:150px}
+#paramList input[name=weight]{width:100px;font-variant-numeric:tabular-nums}
+#paramList select[name=color]{max-width:145px}
+#paramList td:last-child{max-width:160px}
+#paramList td[colspan]{color:#ffbf91;max-width:none}
+#paramList strong{display:block;color:#62e1c8}
+#paramList .inactive tr:first-child td:not(:first-child){opacity:.7}
+#paramList .modified{outline:1px solid #42dbbf}
+#paramList .invalid{outline:2px solid #ff7878}
+@media(max-width:1399px){
+ #paramList table{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px;background:none}
+ #paramList thead{display:none}
+ #paramList tbody{display:block;background:#102131;border-radius:14px;padding:6px 12px;min-width:0}
+ #paramList tr{display:block}
+ #paramList td:not([colspan]){display:grid;grid-template-columns:36% minmax(0,1fr);align-items:center;padding:7px 0;gap:6px;max-width:none}
+ #paramList td:not([colspan]):before{content:attr(data-label);color:#bacfdd}
+ #paramList td>*{grid-column:2}
+ #paramList input[name=name]{min-width:0}
+ #paramList input,#paramList select{font-size:16px}
+ #paramList h3{font-size:16px}
+}
 </style>
 <body>
 <nav aria-label="Navigation principale">
@@ -124,8 +155,8 @@ nav button.active{color:#49e3c2;background:#153143}nav button:disabled{opacity:.
 <footer>Courbes sur 60 s · mesures en temps réel</footer>
 </section>
 <section id="settings" hidden>
-<h2>Paramètres <small id="sessionLabel">Lecture seule</small></h2>
-<p id="paramNote"></p>
+<div id="toolbar"><h2>Paramètres<span><button id="cancelAll" hidden>Annuler</button><button id="saveAll" disabled>Enregistrer</button></span></h2>
+<small id="sessionLabel">Lecture seule</small> · <small id="paramNote"></small><div id="feedback" role="status"></div></div>
 <div id="paramList"></div>
 <p><small>Les réglages sont appliqués sans redémarrage. Après modification, toutes les voies actives sont republiées sur MQTT.</small></p>
 </section>
@@ -141,34 +172,10 @@ nav button.active{color:#49e3c2;background:#153143}nav button:disabled{opacity:.
 </section>
 </main>
 <dialog id="loginDialog"><form id="loginForm"><h2>Login</h2><label>Mot de passe<input name="key" type="password" autocomplete="current-password" required maxlength="128"></label><p id="loginError" role="alert"></p><div class="line"><button type="button" id="loginCancel">Annuler</button><button>Se connecter</button></div></form></dialog>
-<dialog id="edit"><form id="form"><h2 id="title"></h2>
-<label><input name="enabled" type="checkbox"> Activer la voie</label>
-<label>Nom<input name="name" required maxlength="32"></label>
-<label><input name="invert" type="checkbox"> Inverser le sens</label>
-<label><input name="allow_negative" type="checkbox"> Autoriser les valeurs négatives</label>
-<small>L’inversion échange les index Import/Export. Sans valeurs négatives, la puissance négative est ramenée à zéro.</small>
-<div class="pair"><label>Icône<select name="icon"><option>⚡</option><option>☀</option><option>⌂</option><option>♨</option><option>◉</option><option>↯</option></select></label><label>Couleur<select name="color"></select></label></div>
-<p id="err" role="alert"></p><div class="line"><button type="button" id="cancel">Fermer</button><button id="channelSave">Enregistrer</button></div></form></dialog>
-<dialog id="meterEdit"><form id="meterForm"><h2 id="meterTitle"></h2>
-<label><input name="enabled" type="checkbox"> Activer la voie</label>
-<label>Nom<input name="name" required maxlength="32"></label>
-<label>Coefficient par impulsion<input name="weight" inputmode="decimal" maxlength="20" required></label>
-<label>Unité<select name="unit"><option>L</option><option>m³</option><option>Wh</option><option>kWh</option><option>imp</option><option value="other">Autre</option></select></label>
-<label id="customUnit" hidden>Unité personnalisée<input name="custom_unit" maxlength="12"></label>
-<div class="pair"><label>Icône<select name="icon"><option>💧</option><option>⚡</option><option>🔥</option><option>◉</option><option>⌂</option><option>↯</option></select></label><label>Couleur<select name="color"></select></label></div>
-<p id="meterPreview"></p>
-<p id="missingIndex" hidden>Index inconnu après coupure.</p>
-<label id="initLabel" hidden>Base brute réelle<input id="initBase" inputmode="numeric" maxlength="20"></label>
-<button type="button" id="initIndex" hidden>Initialiser l’index connu</button>
-<p id="meterWarning" hidden>Le coefficient ou l’unité recalcule tout l’index. Risque de discontinuité dans Home Assistant.</p>
-<label id="meterConfirm" hidden><input name="confirm" type="checkbox"> J’accepte le recalcul.</label>
-<p id="disableWarning" hidden>Le comptage continue localement. Les sauvegardes MQTT seront effacées après sauvegarde locale. Les impulsions non encore confirmées en mémoire non volatile peuvent être perdues lors d’une coupure.</p>
-<p id="meterErr" role="alert"></p><div class="line"><button type="button" id="meterCancel">Fermer</button><button id="meterSave">Enregistrer</button></div></form></dialog>
 <script>
 const $=id=>document.getElementById(id);
-let session=null,state=null,view='home',busy=false,historyData=[[],[]],editIndex=0,editBefore=null,meterIndex=0,meterBefore=null;
+let session=null,state=null,view='home',busy=false,historyData=[[],[]];
 const fmt=(v,n)=>v==null?'—':Number(v).toLocaleString('fr-FR',{minimumFractionDigits:n,maximumFractionDigits:n});
-const form=$('form'),fields=form.elements,mf=$('meterForm').elements;
 const colors={'#32e4be':'Turquoise','#59baff':'Bleu','#c5a5ff':'Violet','#ffba75':'Orange','#ff6b81':'Rouge','#f5d76e':'Jaune','#e8eef5':'Blanc'};
 function add(p,tag,t,cls){const n=document.createElement(tag);n.textContent=t;n.className=cls||'';p.append(n);return n}
 function line(p,n,v){const l=add(p,'div','','line');add(l,'span',n);add(l,'b',v)}
@@ -177,8 +184,10 @@ function graph(parent,i,v,color){const c=add(parent,'canvas',''),scale=Math.min(
 function authUI(){
  $('authNav').textContent=session?'Logout':'Login';$('sessionLabel').textContent=session?'Administrateur':'Lecture seule';
  $('authNav').disabled=busy||(!session&&state&&!state.editable);
- $('channelSave').hidden=!session;$('meterSave').hidden=!session;
- for(const f of [fields,mf])for(const x of f){if(x.tagName==='INPUT'||x.tagName==='SELECT')x.disabled=!session||busy}
+ if(view==='settings'&&state){
+  if(!base||!dirty&&!busy&& !tables(state).every((a,i)=>equalRows(a,base[i])))build();
+  review()
+ }
  otaButtons()
 }
 function render(s){
@@ -193,35 +202,169 @@ function render(s){
   s.rows.forEach((r,i)=>{if(!r.enabled){historyData[i]=[];return}const card=add(cards,'div','','card');card.style.setProperty('--ink',r.color);add(card,'strong',r.icon+' '+r.name);const get=k=>d['ch'+(i+1)+'_'+k],p=get('power');add(card,'div',fmt(p,0)+' W','power');if(p==null)add(card,'div','Sans mesure','flow');graph(card,i,p,r.color);for(const [n,k,u,precision] of [['Tension','voltage','V',1],['Courant','current','A',2],['FP','power_factor','',2],['Énergie +','energy_pos','kWh',3],['Énergie −','energy_neg','kWh',3]])line(card,n,fmt(get(k),precision)+' '+u)});
   if(!cards.children.length)add(cards,'small','Aucune voie active');
   const pulses=$('pulses');pulses.replaceChildren();let n=0;
-  (s.meters||[]).forEach((r,i)=>{if(!r.enabled)return;n++;const k='pulse/'+(i+1)+'/',card=add(pulses,'div','','meter-card');card.style.setProperty('--ink',r.color);add(card,'strong',r.icon+' '+r.name);add(card,'b',d[k+'total']==null?'Index inconnu':String(d[k+'total']).replace('.',',')+' '+(d[k+'unit']||''));if(s.meter_counts?.[i]!=null){add(card,'small',s.meter_counts[i]+' impulsions brutes');if(s.journal&&!(s.journal.checked&(1<<i)))add(card,'small','Index local provisoire · synchronisation différée');}else if(s.journal)add(card,'small','+'+(s.journal.pending?.[i]??0)+' impulsions locales depuis la base inconnue');add(card,'small',String(r.weight).replace('.',',')+' '+r.unit+'/imp')});
+  (s.meters||[]).forEach((r,i)=>{if(!r.enabled)return;n++;const k='pulse/'+(i+1)+'/',card=add(pulses,'div','','meter-card');card.style.setProperty('--ink',r.color);add(card,'strong',r.icon+' '+r.name);add(card,'b',d[k+'total']==null?'Index inconnu':(s.meter_counts?.[i]!=null?total(s.meter_counts[i],r.weight):String(d[k+'total'])).replace('.',',')+' '+(d[k+'unit']||''));if(s.meter_counts?.[i]!=null){add(card,'small',s.meter_counts[i]+' impulsions brutes');if(s.journal&&!(s.journal.checked&(1<<i)))add(card,'small','Index local provisoire · synchronisation différée');}else if(s.journal)add(card,'small','+'+(s.journal.pending?.[i]??0)+' impulsions locales depuis la base inconnue');add(card,'small',String(r.weight).replace('.',',')+' '+r.unit+'/imp')});
   $('activeCount').textContent=n+' entrée(s) active(s)';if(!n)add(pulses,'small','Aucun compteur actif')
- }
- if(view==='settings'){
-  const p=$('paramList');p.replaceChildren();s.rows.forEach((r,i)=>paramCard(p,r,'Électrique '+(i+1),()=>openEdit(i)));(s.meters||[]).forEach((r,i)=>paramCard(p,r,'Pulse '+(i+1),()=>openMeter(i)));
-  $('paramNote').textContent=s.sync_pending?'Resynchronisation MQTT en attente.':session?'Sélectionner une voie pour la modifier.':'Se connecter pour modifier les réglages.'
  }
  $('otaInstalled').textContent='v'+s.version;authUI()
 }
-function paramCard(p,r,label,fn){const b=add(p,'button','');b.type='button';b.onclick=fn;const t=add(b,'div','');add(t,'b',r.icon+' '+r.name);add(t,'div',label);add(b,'small',r.enabled?'Active':'Désactivée')}
-function show(next){if(busy)return;view=next;for(const [v,id] of [['home','homeNav'],['settings','prefs'],['maintenance','maintenanceNav']]){$(v).hidden=v!==next;$(id).classList.toggle('active',v===next)}if(state)render(state);if(next==='maintenance')checkVersion()}
+function show(next){if(busy||view==='settings'&&next!==view&&!discard())return;view=next;for(const [v,id] of [['home','homeNav'],['settings','prefs'],['maintenance','maintenanceNav']]){$(v).hidden=v!==next;$(id).classList.toggle('active',v===next)}if(state)render(state);if(next==='maintenance')checkVersion()}
 $('homeNav').onclick=()=>show('home');$('prefs').onclick=()=>show('settings');$('maintenanceNav').onclick=()=>show('maintenance');
 async function post(path,payload,login=false){const headers=session&&!login?{'X-Session':session}:{};const res=await fetch(path,{method:'POST',headers,body:JSON.stringify(payload),signal:AbortSignal.timeout?.(30000)});let data={};try{data=await res.json()}catch{}if(res.status===403&&!login){session=null;authUI()}if(!res.ok)throw Error(data.error||({403:'Connexion requise ou refusée.',409:'Conflit ou index non restauré.',429:'Trop de tentatives. Réessayer dans 30 s.'}[res.status]||'Requête refusée.'));return data}
-$('authNav').onclick=async()=>{if(busy)return;if(session){try{await post('/logout',{})}catch(e){if(session){alert(e.message);return}}session=null;await refresh()}else{$('loginError').textContent='';$('loginDialog').showModal()}};
+$('authNav').onclick=async()=>{if(busy)return;if(session){if(!discard())return;try{await post('/logout',{})}catch(e){if(session){alert(e.message);return}}session=null;await refresh()}else{$('loginError').textContent='';$('loginDialog').showModal()}};
 $('loginCancel').onclick=()=>$('loginDialog').close();
 $('loginDialog').onclose=()=>$('loginForm').elements.key.value='';
 $('loginForm').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;try{const d=await post('/login',{key:e.target.elements.key.value},true);session=d.token;$('loginDialog').close();await refresh()}catch(e){$('loginError').textContent=e.message}finally{busy=false;authUI()}};
-function openEdit(i){if(!state)return;editIndex=i;editBefore=state.rows.map(r=>({...r}));const r=editBefore[i];$('title').textContent='Voie électrique '+(i+1);for(const [k,v] of Object.entries(r)){if(k==='color')selectColor(fields[k],v);else fields[k][typeof v==='boolean'?'checked':'value']=v}$('err').textContent='';authUI();$('edit').showModal()}
-$('cancel').onclick=()=>$('edit').close();
-form.onsubmit=async e=>{e.preventDefault();if(!session||busy)return;busy=true;const row={};for(const k of Object.keys(editBefore[editIndex]))row[k]=fields[k].type==='checkbox'?fields[k].checked:fields[k].value.trim();try{const latest=await fetch('/state',{headers:{'X-Session':session}}).then(r=>r.json());if(JSON.stringify(latest.rows)!==JSON.stringify(editBefore))throw Error('Réglages modifiés ailleurs. Fermer puis rouvrir.');const draft=editBefore.map((r,i)=>i===editIndex?row:r);await post('/channels',draft);historyData=[[],[]];$('edit').close();await refresh()}catch(e){$('err').textContent=e.message}finally{busy=false;authUI()}};
-function meterDraft(){const r={};for(const k of Object.keys(meterBefore))r[k]=mf[k].type==='checkbox'?mf[k].checked:mf[k].value.trim();r.weight=r.weight.replace(',','.');r.unit=mf.unit.value==='other'?mf.custom_unit.value.trim():mf.unit.value;return r}
-function meterChanged(r){return r.weight!==meterBefore.weight||r.unit!==meterBefore.unit}
-function preview(){if(!meterBefore)return;const r=meterDraft(),changed=meterChanged(r);$('customUnit').hidden=mf.unit.value!=='other';mf.custom_unit.required=mf.unit.value==='other';$('meterWarning').hidden=$('meterConfirm').hidden=!changed;$('disableWarning').hidden=!meterBefore.enabled||r.enabled;let result='Aperçu indisponible';const count=state?.meter_counts?.[meterIndex];if(count!=null&&/^\d+(\.\d{1,9})?$/.test(r.weight)){try{const [a,b='']=r.weight.split('.'),n=BigInt(a+b);if(n>0n&&n<=1000000000n*10n**BigInt(b.length)){let v=(BigInt(count)*n).toString().padStart(b.length+1,'0');if(b.length)v=v.slice(0,-b.length)+','+v.slice(-b.length);result='Valeur : '+v+' '+r.unit}}catch{}}$('meterPreview').textContent=result}
-function showInit(){const bit=1<<meterIndex,missing=!!state?.journal&&!((state.journal.local_mask??state.journal.checked)&bit),ready=missing&&session&&state.meters?.[meterIndex]?.enabled&&state.mqtt&&(state.index_absent&bit);$('missingIndex').hidden=!missing;$('initLabel').hidden=$('initIndex').hidden=!ready;if(missing)$('missingIndex').textContent='Index inconnu. Impulsions en attente : '+(state.journal.pending?.[meterIndex]??'—')+'. Activer la voie puis indiquer la base brute réelle au démarrage. Aucun zéro automatique.'}
-$('initIndex').onclick=async()=>{if(busy||!session)return;const base=$('initBase').value.trim();if(!/^\d{1,20}$/.test(base)){$('meterErr').textContent='Saisir un entier brut vérifié.';return}if(!confirm('Confirmer la base réelle '+base+' avant les impulsions en attente ?'))return;busy=true;try{await post('/initialize',{index:meterIndex,base});$('meterEdit').close();await refresh()}catch(e){$('meterErr').textContent=e.message}finally{busy=false;authUI()}};
-function openMeter(i){if(!state?.meters?.[i])return;meterIndex=i;meterBefore={...state.meters[i]};$('meterTitle').textContent='Compteur '+(i+1);for(const [k,v] of Object.entries(meterBefore)){if(k==='color')selectColor(mf[k],v);else if(k==='unit'){const known=['L','m³','Wh','kWh','imp'].includes(v);mf.unit.value=known?v:'other';mf.custom_unit.value=known?'':v}else mf[k][typeof v==='boolean'?'checked':'value']=v}mf.confirm.checked=false;$('meterErr').textContent='';authUI();preview();$('initBase').value='';showInit();$('meterEdit').showModal()}
-$('meterCancel').onclick=()=>$('meterEdit').close();
-for(const k of ['weight','unit','custom_unit','enabled'])mf[k].oninput=()=>{mf.confirm.checked=false;preview()};
-$('meterForm').onsubmit=async e=>{e.preventDefault();if(!session||busy)return;const row=meterDraft();if(meterChanged(row)&&!mf.confirm.checked){$('meterErr').textContent='Confirmer le recalcul.';return}if(meterBefore.enabled&&!row.enabled&&!confirm('Désactiver ce compteur et effacer ses sauvegardes MQTT ?'))return;busy=true;try{await post('/meters',{index:meterIndex,before:meterBefore,row});$('meterEdit').close();await refresh()}catch(e){$('meterErr').textContent=e.message}finally{busy=false;authUI()}};
+let base=null, editors=[],dirty=false;
+const units=['L','m³','Wh','kWh','imp'];
+const tables=s=>[s.rows,s.meters||[]];
+const same=(a,b)=>Object.keys(a).every(k=>a[k]===b[k]);
+const equalRows=(a,b)=>a.length===b.length&&a.every((r,i)=>same(r,b[i]));
+function fixed(v){
+ const s=v.trim().replace(',','.');
+ if(!/^\d{1,4}(\.\d{1,3})?$/.test(s))return null;
+ const [n,d='']=s.split('.');
+ return Number(n)+'.'+d.padEnd(3,'0')
+}
+function total(count,value){
+ if(count==null||!value)return '—';
+ const [n,d='']=value.split('.'),places=Math.max(3,d.length);
+ const s=(BigInt(count)*BigInt(n+d.padEnd(places,'0'))).toString().padStart(places+1,'0');
+ return s.slice(0,-places)+'.'+s.slice(-places)
+}
+function build(){
+ base=tables(state).map(a=>a.slice());editors=[];
+ const root=$('paramList');root.replaceChildren();
+ base.forEach((rows,m)=>{
+  const title=add(root,'h3',m?'Compteurs à impulsions':'Mesures électriques');
+  const badge=add(title,'small','');
+  const labels=m?['Actif','Entrée','GPIO','Nom','Coef./imp','Unité','Icône','Couleur','Index brut / calculé']:['Actif','Voie','Nom','Inversion','Négatif autorisé','Icône','Couleur'];
+  const table=add(root,'table','');table.setAttribute('aria-label',title.textContent);
+  const head=table.createTHead().insertRow();
+  for(const name of labels)add(head,'th',name).scope='col';
+  rows.forEach((r,i)=>{
+   const body=table.createTBody(),tr=body.insertRow(),f={},id=(m?'Compteur ':'JSY ')+(i+1);
+   const cell=(value='')=>{const td=tr.insertCell();td.dataset.label=labels[td.cellIndex];td.textContent=value;return td};
+   function field(k,options,td=cell()){
+    const x=f[k]=add(td,Array.isArray(options)?'select':'input','');
+    x.name=k;x.setAttribute('aria-label',id+' · '+(k==='custom'?'Unité personnalisée':td.dataset.label));
+    if(options===true){x.type='checkbox';x.checked=r[k]}
+    else if(Array.isArray(options)){
+     if(k==='color')selectColor(x,r.color);
+     else{for(const t of options)add(x,'option',t);x.value=r[k]}
+    }else{x.value=r[k]||'';x.maxLength=options}
+    return x
+   }
+   field('enabled',true);cell(id);if(m)cell(state.gpios?.[i]??'—');
+   field('name',32);
+   if(m){
+    const w=field('weight',20);w.inputMode='decimal';w.value=fixed(r.weight)||r.weight;
+    w.onblur=()=>{w.value=fixed(w.value)||w.value};
+    const td=cell(),u=field('unit',[...units,'Autre'],td),c=field('custom',12,td);
+    if(!units.includes(r.unit)){u.value='Autre';c.value=r.unit}
+   }else{field('invert',true);field('allow_negative',true)}
+   field('icon',m?['💧','⚡','🔥','◉','⌂','↯']:['⚡','☀','⌂','♨','◉','↯']);
+   field('color',[]);
+   const e={m,i,id,f,body,badge};editors.push(e);
+   if(!m)return;
+   const td=cell();e.raw=add(td,'small','');e.sum=add(td,'strong','');
+   const more=body.insertRow().insertCell();more.colSpan=labels.length;e.more=more;
+   for(const [key,msg] of [['calc','J’accepte le recalcul de tout l’index et le risque de discontinuité dans Home Assistant.'],['off','Je confirme la désactivation et l’effacement des sauvegardes MQTT après sauvegarde locale. Le comptage local continue. Une coupure peut perdre les impulsions non sauvegardées.']]){
+    const label=add(more,'label','');const x=e[key]=add(label,'input','');x.type='checkbox';label.append(' '+msg)
+   }
+   e.problem=add(more,'div','');e.missing=add(more,'div','');
+   e.init=add(more,'div','');e.input=add(e.init,'input','');e.input.placeholder='Base brute réelle au démarrage';e.input.setAttribute('aria-label',id+' · Base brute réelle');e.input.maxLength=20;e.input.inputMode='numeric';
+   e.action=add(e.init,'button','Initialiser l’index connu');e.action.onclick=()=>initialize(e);
+   body.oninput=ev=>{
+    if([f.weight,f.unit,f.custom].includes(ev.target))e.calc.checked=false;
+    if(ev.target===f.enabled)e.off.checked=false
+   }
+  });
+  add(root,'small',m?'Coefficient de 0.000 à 9999.999 par impulsion. Zéro réservé aux entrées désactivées.':'Inversion échange Import et Export. Sans autorisation, la puissance négative est ramenée à zéro.')
+ });
+ root.oninput=()=>{$('feedback').textContent='';review()};
+}
+function review(){
+ if(!base||view!=='settings')return;
+ let invalid=false,changed=0;
+ for(const e of editors){
+  const {f,i,m,body}=e,r=base[m][i],row=e.row={};
+  for(const k in r)row[k]=f[k].type==='checkbox'?f[k].checked:f[k].value.trim();
+  body.classList.toggle('inactive',!row.enabled);
+  f.color.style.borderLeft='6px solid '+row.color;
+  if(m){
+   f.custom.hidden=row.unit!=='Autre';if(!f.custom.hidden)row.unit=f.custom.value.trim();
+   const v=fixed(row.weight),legacy=!fixed(r.weight)&&row.weight===r.weight;
+   row.weight=legacy||v&&v===fixed(r.weight)?r.weight:v;
+   const bad=!row.weight||row.enabled&&Number(row.weight)===0;
+   e.problem.textContent=bad?'Coefficient incorrect. De 0.001 à 9999.999 si actif, trois décimales maximum.':legacy?'Ancien coefficient conservé sans arrondi.':'';
+   const n=state.meter_counts?.[i],calc=row.weight!==r.weight||row.unit!==r.unit;
+   e.raw.textContent=n==null?'Inconnu':n+' imp';
+   const label=w=>total(n,w);
+   e.sum.textContent=(calc&&n!=null?label(r.weight)+' '+r.unit+' → ':'')+(n==null||bad?'—':label(row.weight)+' '+row.unit);
+   e.calc.parentNode.hidden=!calc;e.off.parentNode.hidden=!r.enabled||row.enabled;
+   if(bad||calc&&!e.calc.checked||r.enabled&&!row.enabled&&!e.off.checked)invalid=true;
+   const bit=1<<i,j=state.journal,missing=j&&!((j.local_mask??j.checked)&bit);
+   e.missing.textContent=missing?'Index inconnu · '+(j.pending?.[i]??'—')+' impulsions en attente. Aucun zéro automatique.':'';
+   e.init.hidden=!(missing&&session&&r.enabled&&state.mqtt&&(state.index_absent&bit));
+   e.more.parentNode.hidden=!missing&&!calc&&!e.problem.textContent&&e.off.parentNode.hidden
+  }
+  for(const k in row){
+   const x=k==='unit'&&!f.custom.hidden?f.custom:f[k];
+   f[k].classList.toggle('modified',row[k]!==r[k]);
+   const bad=k==='weight'?(!row.weight||row.enabled&&Number(row.weight)===0):typeof row[k]==='string'&&(!row[k]||/[\x00-\x1f\x7f]/.test(row[k]));
+   x.classList.toggle('invalid',bad);if(bad)invalid=true
+  }
+  if(!same(row,r))changed++
+ }
+ dirty=changed>0;
+ for(const e of editors){
+  const list=editors.filter(x=>x.m===e.m);
+  e.badge.textContent=list.filter(x=>x.row.enabled).length+'/'+list.length+' actives';
+  for(const x of e.body.querySelectorAll('input,select,button'))x.disabled=!session||busy||x===e.action&&dirty
+ }
+ $('saveAll').disabled=!session||!dirty||busy||invalid;
+ $('cancelAll').hidden=!dirty;$('cancelAll').disabled=busy;
+ $('paramNote').textContent=(!session?'Se connecter pour modifier. ':'')+(dirty?changed+' voie(s) modifiée(s). ':'')+(invalid?'Vérifier les champs et confirmations. ':'')+(state.sync_pending?'Synchronisation MQTT en attente.':'')
+}
+function discard(){
+ if(dirty&&!confirm('Abandonner les modifications non enregistrées ?'))return false;
+ dirty=false;base=null;$('feedback').textContent='';return true
+}
+window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
+$('cancelAll').onclick=()=>{if(discard()){build();review()}};
+async function initialize(e){
+ const value=e.input.value.trim();
+ if(busy||dirty||!session)return;
+ if(!/^\d{1,20}$/.test(value)){alert('Base brute entière requise.');return}
+ if(!confirm(e.id+' · Confirmer la base réelle '+value+' avant les impulsions en attente ?'))return;
+ busy=true;authUI();
+ try{await post('/initialize',{index:e.i,base:value});e.input.value='';$('feedback').textContent='Index initialisé.'}
+ catch(err){$('feedback').textContent=err.message}
+ finally{await refresh();busy=false;authUI()}
+}
+$('saveAll').onclick=async()=>{
+ review();if($('saveAll').disabled)return;
+ busy=true;requestId++;authUI();const msg=$('feedback'),done=[];let step='Contrôle';
+ msg.textContent='Enregistrement…';
+ try{
+  const res=await fetch('/state',{headers:{'X-Session':session},cache:'no-store',signal:AbortSignal.timeout(15000)});
+  if(!res.ok)throw Error('État indisponible');
+  const latest=await res.json();
+  if(!latest.authenticated){session=null;throw Error('Reconnectez-vous.')}
+  if(!tables(latest).every((a,i)=>equalRows(a,base[i])))throw Error('Réglages modifiés ailleurs. Annuler puis vérifier les valeurs.');
+  const rows=editors.filter(e=>!e.m).map(e=>e.row);
+  if(!equalRows(rows,base[0])){
+   step='JSY';await post('/channels',{before:base[0],rows});base[0]=rows;done.push(step)
+  }
+  for(const e of editors)if(e.m&&!same(e.row,base[1][e.i])){
+   step=e.id;await post('/meters',{index:e.i,before:base[1][e.i],row:e.row});
+   base[1][e.i]=e.row;e.calc.checked=e.off.checked=false;done.push(step)
+  }
+  msg.textContent='Paramètres enregistrés.';dirty=false;base=null
+ }catch(err){msg.textContent=(done.length?'Confirmé '+done.join(', ')+'. ':'')+step+' · '+err.message+' Vérifier avant de réessayer.'}
+ finally{await refresh();busy=false;authUI()}
+};
+
 const otaRoot='https://raw.githubusercontent.com/Neuvidor/pico-jsy2mqtt/',manifestUrl=otaRoot+'esp32-micropython/ota-manifest.json';
 let manifest=null,otaToken=null,checking=false;
 function newer(a,b){const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++){if(x[i]!==y[i])return x[i]>y[i]}return false}
@@ -261,6 +404,6 @@ $('otaUpdate').onclick=async()=>{if(busy||!session||!manifest||!newer(manifest.v
  for(let i=0;i<100;i++){await sleep(2500);try{const res=await fetch('/state',{cache:'no-store',signal:AbortSignal.timeout?.(1500)});if(!res.ok)continue;const s=await res.json();if(s.ota?.error&&s.version===old)throw Error(s.ota.error);if(s.version===m.version){render(s);if(!s.ota?.trial){session=null;note('Mise à jour validée.');progress(total,total,'Terminé');return}}else if(i>75&&s.version===old&&!s.ota?.trial){throw Error('Version précédente détectée : vérifier le retour arrière.')}}catch(e){if(!/fetch|network|timeout|abort|load failed/i.test(e.message))throw e}}
  throw Error('Validation non confirmée. Vérifier la version après redémarrage.')
  }catch(e){note(e.message);if(!installRequested&&session)try{await post('/ota',{op:'cancel'})}catch{}}finally{busy=false;otaToken=null;authUI();await refresh()}};
-async function refresh(){try{const r=await fetch(view==='home'?'/live':'/state',{headers:session?{'X-Session':session}:{},cache:'no-store',signal:AbortSignal.timeout?.(15000)});if(!r.ok)throw Error();render(await r.json())}catch{$('link').textContent='Hors ligne';$('link').style.color='#ffa889';$('status').className='status offline';$('status').textContent='Dernières valeurs reçues · données figées'}}
+let requestId=0;async function refresh(){const id=++requestId;try{const r=await fetch(view==='home'?'/live':'/state',{headers:session?{'X-Session':session}:{},cache:'no-store',signal:AbortSignal.timeout?.(15000)});if(!r.ok)throw Error();const data=await r.json();if(id===requestId)render(data)}catch{$('link').textContent='Hors ligne';$('link').style.color='#ffa889';$('status').className='status offline';$('status').textContent='Dernières valeurs reçues · données figées'}}
 async function tick(){if(!busy&&!document.hidden)await refresh();setTimeout(tick,1000)}tick();
 </script></body></html>
