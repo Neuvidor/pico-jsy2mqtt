@@ -157,7 +157,9 @@ class CooperativeMQTT:
             raise
         start = time.ticks_ms()
         try:
-            self.sock.connect((host, self.port), min(3000, int(timeout*1000)))
+            # Adresse numérique uniquement: getaddrinfo ne doit pas interroger DNS.
+            address = socket.getaddrinfo(host, self.port, socket.AF_INET, socket.SOCK_STREAM)[0][-1]
+            self.sock.connect(address, min(3000, int(timeout*1000)))
             flags = 2 if clean_session else 0
             payload = mqtt_string(self.client_id)
             if self.will is not None:
