@@ -9,10 +9,11 @@ import binascii
 
 
 class HttpStream:
-    """Un seul client en cours. Un recv ou send au plus par passage."""
+    """Un seul client, transferts bornés, aucun sommeil dans la boucle."""
     def __init__(self, client, start):
         self.client = client
-        self.start = start
+        self.start = self.progress = start
+        self.sent = 0
         self.data = b""
         self.total = None
         self.queue = []
@@ -68,6 +69,7 @@ class HttpStream:
             return False
         if n <= 0:
             raise OSError("HTTP écriture")
+        self.sent += n
         self.offset += n
         if self.offset == len(buf):
             self.queue.pop(0)
@@ -121,6 +123,7 @@ class Dashboard:
         self.login_at = 0
         self.sync_pending = False
         self.health = None
+        self.last_transfer = None
         self.stream = None
         self.counters = ()
         self.modbus = None
@@ -132,10 +135,13 @@ class Dashboard:
         self.server.listen(2)
         self.server.setblocking(False)
 
-    def close_stream(self):
+    def close_stream(self, result="closed"):
         stream = self.stream
         if stream is None:
             return
+        self.last_transfer = dict(result=result, sent=stream.sent,
+                                  ms=self.elapsed(self.now(),stream.start),
+                                  route=self.health.http_route if self.health else "")
         self.stream = None
         for obj in (stream.page, stream.client):
             if obj is not None:
@@ -162,15 +168,35 @@ class Dashboard:
                 self.health.http_begin()
         s = self.stream
         try:
-            if self.elapsed(self.now(), s.start) >= 2000:
+            start = self.now()
+            reason = "socket"
+            if self.elapsed(start, s.start) >= 20000:
+                reason = "total_timeout"
                 raise OSError(110)
-            if s.sending:
-                if s.send():
-                    self.close_stream()
-            elif s.receive():
+            if not s.sending:
+                if self.elapsed(start, s.start) >= 4000:
+                    reason = "request_timeout"
+                    raise OSError(110)
+                if not s.receive():
+                    return
                 s.sending = True
                 self.handle(s, raw, mqtt, cache)
                 s.data = b""
+                s.progress = self.now()
+            elif self.elapsed(start, s.progress) >= 5000:
+                reason = "no_progress"
+                raise OSError(110)
+            # Rendre la main au PCNT, au JSY et à MQTT entre les rafales.
+            for _ in range(4):
+                if self.elapsed(self.now(),start) >= 12:
+                    return
+                previous = s.sent
+                if s.send():
+                    self.close_stream("ok")
+                    return
+                if s.sent == previous:
+                    return
+                s.progress = self.now()
         except (OSError, ValueError, TypeError, KeyError, IndexError, MemoryError) as error:
             if isinstance(error,OSError) and would_block(error):
                 return
@@ -184,7 +210,7 @@ class Dashboard:
                 return
             if self.ota and self.ota.action:
                 self.ota.abort_pending("Réponse HTTP interrompue")
-            self.close_stream()
+            self.close_stream(reason)
 
     def write(self, client, data):
         result = client.write(data)
@@ -259,23 +285,24 @@ class Dashboard:
             name, value = line.split(b":", 1)
             headers[name.lower()] = value.strip()
         if method == b"GET" and path == b"/":
-            with open("index.html", "rb") as page:
-                if health is not None:
-                    health.http_last_status = 200
-                self.write(client, ("HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Length: "+str(os.stat("index.html")[6])+"\r\nConnection: close\r\n\r\n").encode())
-                if isinstance(client, HttpStream):
-                    client.page = open("index.html", "rb")
-                    return
-                while True:
-                    block = page.read(1024)
-                    if not block:
-                        break
-                    self.write(client, block)
+            if health is not None:
+                health.http_last_status = 200
+            if isinstance(client, HttpStream):
+                client.page = open("index.html", "rb")
+            self.write(client, ("HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Length: "+str(os.stat("index.html")[6])+"\r\nConnection: close\r\n\r\n").encode())
+            if not isinstance(client, HttpStream):
+                with open("index.html", "rb") as page:
+                    while True:
+                        block = page.read(1024)
+                        if not block:
+                            break
+                        self.write(client, block)
             return
         if method == b"GET" and path == b"/diagnostics":
             if health is None:
                 return self.reply(client, "503 Service Unavailable", b"{}")
             result = health.details()
+            result["http_previous"] = getattr(self,"last_transfer",None)
             if getattr(self,"modbus",None):
                 result["uart"] = self.modbus.diagnostics()
             if self.journal:

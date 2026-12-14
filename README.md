@@ -1,6 +1,14 @@
-# pico-jsy2mqtt · ESP32 MicroPython V1.6.8 · JSY et quatre compteurs PCNT
+# pico-jsy2mqtt · ESP32 MicroPython V1.6.9 · JSY et quatre compteurs PCNT
 
 Portage pour HW-394 USB-C avec ESP32-WROOM-32D. La version Pico reste sur [main](https://github.com/Neuvidor/pico-jsy2mqtt/tree/main).
+
+## V1.6.9 · Chargement de la page Web
+
+[Archive USB précompilée](dist/JSY-1.6.9-USB.zip) pour une carte déjà configurée. Depuis la V1.6.8, utiliser la procédure USB ci-dessous avec le dossier **mpy169** et les fichiers de la V1.6.9. Conserver la configuration et les sauvegardes. Le dossier mpy168 peut rester en place.
+
+Le serveur envoie jusqu’à quatre fragments de 1 024 octets par passage, avec un contrôle du temps écoulé avant chaque fragment (12 ms). Une écriture partielle reprend au premier octet restant. La réception de la requête est limitée à 4 s, la période sans progression pendant l’envoi à 5 s et la connexion entière à 20 s. Les limites sont contrôlées à chaque passage. Le champ http_previous de /diagnostics décrit le dernier transfert terminé, avec sa route, sa durée, le nombre d’octets envoyés en incluant les en-têtes et le résultat.
+
+Reconstruction avec python tools/build_mpy169.py et mpy-cross 1.27.0. Le script tests/test_http169.py vérifie la réception complète de la page et de /state, les écritures partielles et les délais. Avec 170 ms simulées entre passages, la page de 27 612 octets est transmise en entier contre 10 240 octets avec la V1.6.8. Essais locaux, à confirmer sur ESP32 physique.
 
 ## V1.6.8 · JSY, sauvegardes et serveur Web coopératifs
 

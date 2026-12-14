@@ -38,7 +38,7 @@ with patch("builtins.open",side_effect=OSError(2)):
 assert bus.unit_id==1 and bus.baudrate==4800
 wlan=Mock()
 wlan.isconnected.return_value=True
-web=Dashboard(0,"","rtc","1.6.8")
+web=Dashboard(0,"","rtc","1.6.9")
 web.journal=j
 web.counters=j.counters
 web.modbus=bus
