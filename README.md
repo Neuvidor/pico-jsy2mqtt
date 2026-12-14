@@ -14,7 +14,7 @@ Pour une carte déjà configurée en V1.6.13 sous MicroPython ESP32 1.27.0, extr
 py -m mpremote connect COM7 fs cp app.py channels.py dashboard.py index.html index_store.py meters.py modbus_lib.py ota.py pulses.py restore.py :/ + fs cp -r mpy1614 :/ + fs cp ota_boot.py main.py :/ + reset + repl
 ```
 
-La version USB est en validation sur carte. La rubrique Maintenance affiche séparément la version disponible OTA, qui reste en V1.6.11. Le transfert OTA de sources seules ne livre pas le cache précompilé. Construction avec python tools/build_mpy1614.py et mpy-cross 1.27.0.
+La version USB est en validation sur carte. La V1.6.14 est disponible en OTA. Le démarrage sur ESP32 après transfert OTA reste à valider. En cas de manque de mémoire au démarrage, utiliser l’archive USB précompilée. Le transfert OTA de sources seules ne livre pas le cache précompilé. Construction avec python tools/build_mpy1614.py et mpy-cross 1.27.0.
 
 ## V1.6.12 · Validation USB
 

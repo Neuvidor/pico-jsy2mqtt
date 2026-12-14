@@ -1,12 +1,12 @@
 {
   "protocol": 1,
-  "commit": "ba16a174d2fc4ac884608fbfdcf552fa47875d48",
-  "version": "1.6.11",
+  "version": "1.6.14",
+  "commit": "ac2241ca9464e9787d952fc042b1a530148ba99e",
   "files": [
     [
       "app.py",
-      49728,
-      "4aee2d07652ef1663e75cae0263bbce9b057555f97eacc9a8f34d5ba2ba5eb4c"
+      53668,
+      "d605d051de5122ac214795a18e63c40e73afa3f25114a41539cf22cdc3460057"
     ],
     [
       "channels.py",
@@ -15,13 +15,13 @@
     ],
     [
       "dashboard.py",
-      17787,
-      "19eda32ea9ac2294b3dec881631228c7c4c5c050eaabe464d01c786c8ff83bdf"
+      19872,
+      "8cabbd87f529092ae91f4660ddf9c4eec5f6f984b87d1dfb02cdf13cc00c2796"
     ],
     [
       "index.html",
-      27612,
-      "348fc78085d233ec72928d8b0aafb60a68e3bbaf2b1a20d177d819a61c467b1f"
+      29336,
+      "dd6fba54ff08bd63073325336876faeb921ec0325257da342e24f50464870382"
     ],
     [
       "index_store.py",
@@ -50,8 +50,8 @@
     ],
     [
       "restore.py",
-      17952,
-      "9c65c16446a26f4602ad48d7e1eb9fbaabf9157230c0e376f59ca59f110ced60"
+      18480,
+      "1eb11975ee01f91feb2c6d6c3740cc9c41267533d3ea21d2def9eaf2fb14e168"
     ]
   ]
 }
