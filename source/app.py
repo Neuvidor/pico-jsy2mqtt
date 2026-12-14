@@ -5,7 +5,7 @@ import time
 import gc
 from config import *
 
-PROJECT_VERSION = "1.6.13"
+PROJECT_VERSION = "1.6.14"
 # Compatibilité avec un config.py V1.2.1 conservé sur la carte.
 MQTT_MIN_STEPS = globals().get("MQTT_MIN_STEPS", {})
 DEBUG_MQTT = globals().get("DEBUG_MQTT", False)

@@ -100,6 +100,10 @@ nav button.active{color:#49e3c2;background:#153143}nav button:disabled{opacity:.
 #loginDialog p,#err,#meterErr,#meterWarning{color:#ffb598}
 #sessionLabel{margin-left:auto;color:#abc3d5}
 @media(min-width:1024px){#pulses{grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}}
+#maintenance #otaRefresh{margin:0;flex:0 0 44px;display:grid;place-items:center;width:44px;height:44px;border:1px solid #285459;border-radius:12px;background:#102e36;color:#49e3c2;font:26px system-ui;padding:0;cursor:pointer}
+#otaRefresh:disabled{opacity:.65;cursor:wait}
+@media(prefers-reduced-motion:no-preference){#otaRefresh[aria-busy=true] span{animation:rotateOTA 1s linear infinite}}
+@keyframes rotateOTA{to{transform:rotate(360deg)}}
 </style>
 <body>
 <nav aria-label="Navigation principale">
@@ -128,7 +132,8 @@ nav button.active{color:#49e3c2;background:#153143}nav button:disabled{opacity:.
 <section id="maintenance" hidden>
 <h2>Maintenance</h2>
 <div class="line"><span>Version installée</span><b id="otaInstalled">—</b></div>
-<div class="line"><span>Version disponible OTA</span><b id="otaAvailable">—</b></div>
+<div class="line"><span>Version disponible OTA</span><b id="otaAvailable">—</b><button type="button" id="otaRefresh" aria-label="Actualiser la version OTA" title="Actualiser la version OTA"><span aria-hidden="true">↻</span></button></div>
+<small id="otaChecked">Aucune vérification réussie</small>
 <button id="otaUpdate" hidden>Mettre à jour et redémarrer</button>
 <div id="otaProgressWrap" hidden><div class="line"><span id="otaPhase">Transfert</span><b id="otaPercent">0 %</b></div><progress id="otaProgress" max="1" value="0"></progress></div>
 <p id="otaMessage" role="status" aria-live="polite"></p>
@@ -221,8 +226,31 @@ const otaRoot='https://raw.githubusercontent.com/Neuvidor/pico-jsy2mqtt/',manife
 let manifest=null,otaToken=null,checking=false;
 function newer(a,b){const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++){if(x[i]!==y[i])return x[i]>y[i]}return false}
 function note(t){$('otaMessage').textContent=t}
-function otaButtons(){const available=!!manifest&&!!state&&newer(manifest.version,state.version);$('otaUpdate').hidden=!available;$('otaUpdate').disabled=!session||busy||!state?.mqtt||!state?.ota_ready||state?.ota?.trial;if(available&&!busy&&session&&!state?.ota_ready)note('Mise à jour indisponible : MQTT ou base d’une voie active indisponible. Vérifier les paramètres.');}
-async function checkVersion(){if(checking||busy)return;checking=true;manifest=null;$('otaAvailable').textContent='—';note('Recherche de la dernière version…');otaButtons();try{const r=await fetch(manifestUrl,{cache:'no-store',signal:AbortSignal.timeout?.(20000)});if(!r.ok)throw Error('GitHub indisponible');const m=await r.json();if(!/^[a-f0-9]{40}$/.test(m.commit)||!/^\d+\.\d+\.\d+$/.test(m.version)||!Array.isArray(m.files)||m.files.length!==10||m.protocol!==state?.ota?.protocol)throw Error('Manifeste invalide ou incompatible');manifest=m;$('otaAvailable').textContent='v'+m.version;note(newer(m.version,state.version)?session?'Mise à jour disponible.':'Mise à jour disponible. Se connecter pour installer.':'Aucune version plus récente disponible.')}catch(e){note(e.message)}finally{checking=false;otaButtons()}}
+function otaButtons(){
+ $('otaRefresh').disabled=checking||busy;
+ $('otaRefresh').setAttribute('aria-busy',String(checking));
+ const available=!!manifest&&!!state&&newer(manifest.version,state.version);$('otaUpdate').hidden=!available;$('otaUpdate').disabled=!session||busy||!state?.mqtt||!state?.ota_ready||state?.ota?.trial;if(available&&!busy&&session&&!state?.ota_ready)note('Mise à jour indisponible : MQTT ou base d’une voie active indisponible. Vérifier les paramètres.');}
+$('otaRefresh').onclick=checkVersion;
+async function checkVersion(){
+ if(checking||busy)return;
+ checking=true;manifest=null;otaButtons();note('Vérification en cours…');
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
+ try{
+  const r=await fetch(manifestUrl+'?t='+Date.now(),{cache:'no-store',signal:controller.signal,credentials:'omit'});
+  if(!r.ok)throw Error();
+  const m=await r.json();
+  if(!state?.ota)throw Error();
+  const files=new Set('app.py channels.py dashboard.py index.html index_store.py meters.py modbus_lib.py ota.py pulses.py restore.py'.split(' '));
+  if(!m||typeof m.version!=='string'||!/^\d+\.\d+\.\d+$/.test(m.version)||typeof m.commit!=='string'||!/^[a-f0-9]{40}$/.test(m.commit)||m.protocol!==state.ota.protocol||
+     !Array.isArray(m.files)||m.files.length!==files.size||!m.files.every(f=>Array.isArray(f)&&f.length===3&&files.delete(f[0])&&Number.isInteger(f[1])&&f[1]>0&&f[1]<=262144&&typeof f[2]==='string'&&/^[a-f0-9]{64}$/.test(f[2])))throw new SyntaxError();
+  manifest=m;
+  $('otaAvailable').textContent='v'+m.version;
+  $('otaChecked').textContent='Dernière vérification réussie le '+new Date().toLocaleString('fr-FR');
+  note(newer(m.version,state.version)?session?'Mise à jour disponible.':'Mise à jour disponible. Se connecter pour installer.':newer(state.version,m.version)?'Version installée plus récente que la version OTA.':'Version à jour.');
+ }catch(e){
+  note((e instanceof SyntaxError?'Manifeste invalide ou incompatible.':controller.signal.aborted?'Délai de vérification dépassé.':'Vérification impossible.')+($('otaAvailable').textContent==='—'?'':' Dernière version connue affichée.'));
+ }finally{clearTimeout(timer);checking=false;otaButtons()}
+}
 function progress(done,total,phase){$('otaProgressWrap').hidden=false;$('otaProgress').max=total||1;$('otaProgress').value=done;$('otaPercent').textContent=Math.floor(100*done/(total||1))+' %';$('otaPhase').textContent=phase}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 $('otaUpdate').onclick=async()=>{if(busy||!session||!manifest||!newer(manifest.version,state.version))return;if(!confirm('Arrêter les écoulements avant mise à jour. Continuer ?'))return;busy=true;authUI();const m=manifest,old=state.version;let done=0,total=m.files.reduce((n,f)=>n+f[1],0),installRequested=false;try{
