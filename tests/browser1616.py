@@ -11,7 +11,7 @@ manifest=json.loads(Path('ota-v2.json').read_text())
 folder=root/'dist'/('ota-'+manifest['version'])
 html=gzip.decompress((folder/'index.html.gz').read_bytes())
 assert html==(folder/'index.html').read_bytes()
-html=gzip.decompress((root/'dist/ota-1.6.16/index.html.gz').read_bytes())
+if not os.getenv('NEW_UI'):html=gzip.decompress((root/'dist/ota-1.6.16/index.html.gz').read_bytes())
 class Reset(BaseException):pass
 time.ticks_ms=lambda:int(time.monotonic()*1000)
 time.ticks_diff=lambda a,b:a-b
@@ -31,7 +31,7 @@ with sync_playwright() as pw,tempfile.TemporaryDirectory() as tmp:
         if q.url.startswith('https://raw.githubusercontent.com/'):
             headers={'Access-Control-Allow-Origin':'*'}
             if 'ota-v2.json?' in q.url:return r.fulfill(json=manifest,headers=headers)
-            assert manifest['commit']+'/dist/ota-1.6.17/' in q.url
+            assert manifest['commit']+'/dist/ota-1.6.18/' in q.url
             return r.fulfill(body=(folder/q.url.split('/')[-1]).read_bytes(),headers=headers)
         path=q.url.split('esp')[-1]
         if path=='/':return r.fulfill(body=html,content_type='text/html')
@@ -45,7 +45,7 @@ with sync_playwright() as pw,tempfile.TemporaryDirectory() as tmp:
                 try:m.perform(lambda:None)
                 except Reset:boot.recover()
                 assert boot.TRIAL and boot.verify(boot.ACTIVE)==manifest
-                m=Manager('1.6.17')
+                m=Manager('1.6.18')
             if op not in lost:
                 lost.add(op);return r.abort()
             return r.fulfill(json=response)

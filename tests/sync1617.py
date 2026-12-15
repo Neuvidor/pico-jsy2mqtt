@@ -20,7 +20,7 @@ with sync_playwright() as pw:
                 del row["input_unit"],row["offset"]
             legacy[0].update(weight='0.001',unit='m³')
             pathlib.Path('meters.json').write_text(json.dumps(legacy))
-            w=Dashboard(0,'test','rtc','1.6.17')
+            w=Dashboard(0,'test','rtc','1.6.18')
             w.server.close()
             w.now=lambda:clock
             c=PulseInput.__new__(PulseInput)

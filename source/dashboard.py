@@ -1,4 +1,5 @@
 import socket
+import gc
 import json
 import channels
 import meters
@@ -14,7 +15,7 @@ class HttpStream:
         self.client = client
         self.start = self.progress = start
         self.sent = 0
-        self.data = b""
+        self.data = bytearray()
         self.total = None
         self.queue = []
         self.page = None
@@ -28,7 +29,7 @@ class HttpStream:
             return False
         if not chunk:
             raise OSError("HTTP fermé")
-        self.data += chunk
+        self.data.extend(chunk)
         if self.total is None:
             split = self.data.find(b"\r\n\r\n")
             if split < 0:
@@ -38,9 +39,9 @@ class HttpStream:
             if split+4 > 4096:
                 raise ValueError("En-tête trop long")
             length = 0
-            for line in self.data[:split].split(b"\r\n")[1:]:
+            for line in bytes(self.data[:split]).split(b"\r\n")[1:]:
                 key,value = line.split(b":",1)
-                if key.lower() == b"content-length":
+                if bytes(key).lower() == b"content-length":
                     length = int(value.strip())
             if not 0 <= length <= 1536:
                 raise ValueError("Corps trop long")
@@ -123,7 +124,8 @@ class Dashboard:
         self.login_at = 0
         self.sync_pending = False
         self.health = None
-        self.last_transfer = None
+        self.last_transfer = self.last_fault = None
+        self.ota_min = self.ota_op = None
         self.stream = None
         self.counters = ()
         self.modbus = None
@@ -215,12 +217,22 @@ class Dashboard:
                 reason = "total_timeout"
                 raise OSError(110)
             if not s.sending:
-                if self.elapsed(start, s.start) >= 4000:
+                if self.elapsed(start, s.progress) >= 4000:
                     reason = "request_timeout"
                     raise OSError(110)
-                if not s.receive():
+                # Drain buffered fragments without waiting for the next scheduler pass.
+                for _ in range(6):
+                    old = len(s.data)
+                    if s.receive():
+                        break
+                    if len(s.data) > old:
+                        s.progress = self.now()
                     if not s.data and self.elapsed(start,s.start) >= 1000:
                         self.close_stream("idle")
+                        return
+                    if len(s.data) == old or self.elapsed(self.now(),start) >= 8:
+                        return
+                else:
                     return
                 s.sending = True
                 self.handle(s, raw, mqtt, cache)
@@ -245,6 +257,14 @@ class Dashboard:
                 if not s.sending and not s.data and self.elapsed(start,s.start) >= 1000:
                     self.close_stream("idle")
                 return
+            if isinstance(error,MemoryError):
+                s.data = b""
+                gc.collect()
+                reason = "memory"
+            if not isinstance(error,(OSError,MemoryError)):
+                reason = "invalid"
+            self.last_fault = (reason, self.health.http_route if self.health else "",
+                               type(error).__name__, s.sent, self.elapsed(self.now(),s.start))
             if self.health:
                 self.health.http_fault(error, reason)
                 if s.sending:
@@ -255,6 +275,15 @@ class Dashboard:
                 return
             if self.ota and self.ota.action:
                 self.ota.abort_pending("Réponse HTTP interrompue")
+            if isinstance(error,MemoryError) and not s.sent and s.page is None:
+                s.queue = []
+                s.sending = True
+                s.progress = self.now()
+                try:
+                    self.reply(s,"503 Service Unavailable",b'{"error":"memory"}')
+                    return
+                except MemoryError:
+                    pass
             self.close_stream(reason)
 
     def write(self, client, data):
@@ -266,12 +295,32 @@ class Dashboard:
                 health.http_write_errors = min(0xffffffff, health.http_write_errors+1)
         return result
 
+    def json_reply(self, client, result):
+        # Bound contiguous allocations. Keep Content-Length for existing clients.
+        if not isinstance(client,HttpStream):
+            return self.reply(client,"200 OK",json.dumps(result).encode())
+        parts = []
+        size = 1
+        for key in result:
+            part = ((("," if parts else "{")+json.dumps(key)+":")+json.dumps(result[key])).encode()
+            if parts and len(parts[-1])+len(part)<=512:
+                parts[-1] += part
+            else:
+                parts.append(part)
+            size += len(part)
+        self.header(client,"200 OK",size)
+        client.queue.extend(parts)
+        client.queue.append(b"}")
+
     def reply(self, client, status, body):
+        self.header(client,status,len(body))
+        self.write(client, body)
+
+    def header(self, client, status, size):
         health = getattr(self, "health", None)
         if health is not None:
             health.http_last_status = int(status[:3])
-        self.write(client, ("HTTP/1.0 "+status+"\r\nCache-Control: no-store\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: "+str(len(body))+"\r\nConnection: close\r\n\r\n").encode())
-        self.write(client, body)
+        self.write(client, ("HTTP/1.0 "+status+"\r\nCache-Control: no-store\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: "+str(size)+"\r\nConnection: close\r\n\r\n").encode())
 
     @staticmethod
     def now():
@@ -307,7 +356,7 @@ class Dashboard:
     def handle(self, client, raw, mqtt, cache):
         if isinstance(client, HttpStream):
             # receive() a déjà assemblé la requête et borné sa taille.
-            packet, client.data = client.data, b""
+            packet, client.data = bytes(client.data), b""
         else:
             packet = b""
             for _ in range(8):
@@ -327,13 +376,26 @@ class Dashboard:
         if health is not None:
             # Pas de chemin arbitraire, mot de passe ou jeton dans le diagnostic.
             health.http_seen = self.now()
-            health.http_route = {b"/": "page", b"/state": "state", b"/live": "live", b"/diagnostics": "diagnostics",
+            health.http_route = {b"/health":"health", b"/": "page", b"/state": "state", b"/live": "live", b"/diagnostics": "diagnostics",
                                  b"/login": "login", b"/logout": "logout", b"/channels": "channels",
                                  b"/meters": "meters", b"/ota": "ota", b"/initialize": "initialize"}.get(path, "other")
         headers = {}
         for line in lines[1:]:
             name, value = line.split(b":", 1)
             headers[name.lower()] = value.strip()
+        manager = getattr(getattr(self,"ota",None),"manager",None)
+        if method == b"GET" and path == b"/health":
+            brief = dict(version=self.version, mqtt=mqtt, ram=getattr(gc,"mem_free",lambda:None)(),
+                phase=manager.phase if manager else "idle", received=manager.received if manager else 0,
+                total=manager.total if manager else 0, op=self.ota_op, ota_min=self.ota_min,
+                fault=self.last_fault, errors=health.http_errors if health else 0,
+                uptime_s=health.uptime//1000 if health else None, trial=ota_boot.TRIAL)
+            return self.reply(client,"200 OK",json.dumps(brief).encode())
+        if manager and manager.token and manager.phase=="receiving" and method==b"GET" and path in (b"/live",b"/state",b"/diagnostics",b"/"):
+            if self.elapsed(self.now(),manager.stamp)<3000:
+                return self.reply(client,"503 Service Unavailable",b'{"busy":"ota"}')
+        if path in (b"/diagnostics", b"/state", b"/ota", b"/health"):
+            gc.collect()
         if method == b"GET" and path == b"/":
             if health is not None:
                 health.http_last_status = 200
@@ -363,12 +425,14 @@ class Dashboard:
             result = health.details()
             if getattr(self,"ota",None):
                 result["ota"] = self.ota.status()
+            result["http_fault"] = self.last_fault
+            result["ota_ram_min"] = self.ota_min
             result["http_previous"] = getattr(self,"last_transfer",None)
             if getattr(self,"modbus",None):
                 result["uart"] = self.modbus.diagnostics()
             if self.journal:
                 result["journal"] = self.journal.diagnostics()
-            return self.reply(client, "200 OK", json.dumps(result).encode())
+            return self.json_reply(client,result)
         if method == b"GET" and path in (b"/state", b"/live"):
             if getattr(self, "counters", ()):
                 raw = raw.copy()
@@ -406,7 +470,7 @@ class Dashboard:
                 result["index_absent"] = getattr(self.journal, "absent", 0)
             if path == b"/state" and getattr(self, "health", None) is not None:
                 result["health"] = self.health.status()
-            self.reply(client, "200 OK", json.dumps(result).encode())
+            self.json_reply(client,result)
             return
         if method != b"POST" or path not in (b"/login", b"/logout", b"/channels", b"/meters", b"/ota", b"/initialize"):
             return self.reply(client, "404 Not Found", b"{}")
@@ -460,7 +524,18 @@ class Dashboard:
             if self.ota is None:
                 return self.reply(client, "404 Not Found", b"{}")
             try:
-                result = self.ota.handle(request, mqtt, self.journal, self.meter_rows)
+                op = request.get("op") if type(request) is dict else None
+                self.ota_op = op if op in ("begin","chunk","finish","install","cancel","rollback","restart") else "invalid"
+                if op=="begin":
+                    self.ota_min = None
+                packet = head = lines = headers = body = None
+                try:
+                    result = self.ota.handle(request, mqtt, self.journal, self.meter_rows)
+                finally:
+                    if hasattr(gc,"mem_free"):
+                        free = gc.mem_free()
+                        if self.ota_min is None or free < self.ota_min:
+                            self.ota_min = free
             except (OSError, ValueError, TypeError, KeyError) as error:
                 return self.reply(client, "400 Bad Request", json.dumps({"error": str(error)[:160]}).encode())
             return self.reply(client, "200 OK", json.dumps(result).encode())

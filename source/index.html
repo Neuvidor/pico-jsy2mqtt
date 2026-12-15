@@ -224,7 +224,7 @@ function render(s){
 }
 function show(next){if(busy||view==='settings'&&next!==view&&!discard())return;view=next;for(const [v,id] of [['home','homeNav'],['settings','prefs'],['maintenance','maintenanceNav']]){$(v).hidden=v!==next;$(id).classList.toggle('active',v===next)}if(state)render(state);if(next==='maintenance')checkVersion()}
 $('homeNav').onclick=()=>show('home');$('prefs').onclick=()=>show('settings');$('maintenanceNav').onclick=()=>show('maintenance');
-async function post(path,payload,login=false){const headers=session&&!login?{'X-Session':session}:{};const res=await fetch(path,{method:'POST',headers,body:JSON.stringify(payload),signal:AbortSignal.timeout?.(30000)});let data={};try{data=await res.json()}catch{}if(res.status===403&&!login){session=null;authUI()}if(!res.ok)throw Object.assign(Error(data.error||({403:'Connexion requise ou refusée.',409:'Conflit ou index non restauré.',429:'Trop de tentatives. Réessayer dans 30 s.'}[res.status]||'Requête refusée.')),{status:res.status});return data}
+async function post(path,payload,login=false){const headers=session&&!login?{'X-Session':session}:{};const res=await fetch(path,{method:'POST',headers,body:JSON.stringify(payload),signal:AbortSignal.timeout?.(30000)});let data={};try{data=await res.json()}catch{if(res.ok&&path==='/ota')throw Error('Réponse OTA incomplète')}if(res.status===403&&!login){session=null;authUI()}if(!res.ok)throw Object.assign(Error(data.error||({403:'Connexion requise ou refusée.',409:'Conflit ou index non restauré.',429:'Trop de tentatives. Réessayer dans 30 s.'}[res.status]||'Requête refusée.')),{status:res.status});return data}
 $('authNav').onclick=async()=>{if(busy)return;if(session){if(!discard())return;try{await post('/logout',{})}catch(e){if(session){alert(e.message);return}}session=null;await refresh()}else{$('loginError').textContent='';$('loginDialog').showModal()}};
 $('loginCancel').onclick=()=>$('loginDialog').close();
 $('loginDialog').onclose=()=>$('loginForm').elements.key.value='';
@@ -509,7 +509,7 @@ async function transfer(m){
  const start=await retry(()=>post('/ota',{op:'begin',manifest:m}));
  otaToken=start.token;
  let done=start.received,base=0;
- note(done?'Reprise à '+done+' octets.':'Transfert en cours…');
+ progress(Math.floor(done*90/total),'Transfert');note(done?'Reprise à '+done+' octets.':'Transfert en cours…');
  for(const [name,size] of m.files){
   if(done<base+size){
    const bytes=await retry(async()=>{
@@ -524,7 +524,7 @@ async function transfer(m){
     const msg={op:'chunk',token:otaToken,name,offset,data:btoa(String.fromCharCode(...block))};
     const ack=await retry(()=>post('/ota',msg));
     if(ack.received!==done+block.length)throw Error('Position de reprise incorrecte');
-    done=ack.received;note('Transfert en cours…');progress(Math.floor(done*90/total),'Transfert · '+name)
+    done=ack.received;await sleep(60);note('Transfert en cours…');progress(Math.floor(done*90/total),'Transfert · '+name)
    }
   }
   base+=size
@@ -558,9 +558,9 @@ async function awaitBoot(version){
 $('otaUpdate').onclick=async()=>{
  if(busy||!session||!manifest||$('otaUpdate').disabled||!newer(manifest.version,state.version))return;
  if(!confirm('Arrêter les écoulements avant mise à jour. Continuer ?'))return;
- const m=manifest;busy=true;requestId++;authUI();
+ const m=manifest;busy=true;requestId++;pollController?.abort();authUI();
  try{
-  progress(0,'Préparation');
+  progress(0,'Préparation');await sleep(250);
   try{await transfer(m)}catch(e){
    if(!session||!e.message.includes('Session expirée'))throw e;
    await transfer(m)
@@ -572,6 +572,6 @@ $('otaUpdate').onclick=async()=>{
  }catch(e){note('Mise à jour non confirmée · '+e.message);$('otaPhase').textContent='Interruption · vérifier le journal'}
  finally{busy=false;otaToken=null;authUI();await refresh()}
 };
-let requestId=0;async function refresh(){const id=++requestId;try{const r=await fetch(view==='home'?'/live':'/state',{headers:session?{'X-Session':session}:{},cache:'no-store',signal:AbortSignal.timeout?.(15000)});if(!r.ok)throw Error();const data=await r.json();if(id===requestId)render(data)}catch{$('link').textContent='Hors ligne';$('link').style.color='#ffa889';$('status').className='status offline';$('status').textContent='Dernières valeurs reçues · données figées'}}
+let requestId=0,pollController;async function refresh(){const id=++requestId,ctrl=pollController=new AbortController(),timer=setTimeout(()=>ctrl.abort(),15000);try{const r=await fetch(view==='home'?'/live':'/state',{headers:session?{'X-Session':session}:{},cache:'no-store',signal:ctrl.signal});if(r.status===503)return;if(!r.ok)throw Error();const data=await r.json();if(id===requestId)render(data)}catch{if(id!==requestId)return;$('link').textContent='Hors ligne';$('link').style.color='#ffa889';$('status').className='status offline';$('status').textContent='Dernières valeurs reçues · données figées'}finally{clearTimeout(timer)}}
 async function tick(){if(!busy&&!document.hidden)await refresh();setTimeout(tick,1000)}tick();
 </script></body></html>

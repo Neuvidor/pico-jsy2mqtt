@@ -118,7 +118,7 @@ def run():
     boot.healthy();reboot()
     assert boot.ACTIVE==boot.SLOTS[0] and not boot.TRIAL
     # Next installation writes B only. Rollback keeps A intact.
-    begin(dict(manifest,version='1.6.18'))
+    begin(dict(manifest,version='1.6.19'))
     for block in blocks:send(block)
     finish();install();reboot();assert boot.ACTIVE==boot.SLOTS[1]
     reboot();assert boot.ACTIVE==boot.SLOTS[0] and boot.verify(boot.ACTIVE)==manifest
@@ -127,7 +127,7 @@ def run():
     path=sys.path[:]
     old=boot.ACTIVE
     boot.mark("install",old,boot.SLOTS[1])
-    fake=Mock(PROJECT_VERSION="1.6.18")
+    fake=Mock(PROJECT_VERSION="1.6.19")
     fake.main.side_effect=MemoryError("simulation")
     with patch.dict(sys.modules,{"app":fake}),patch.object(gc,'mem_free',return_value=64000,create=True):
         raises(Reset,boot.launch)

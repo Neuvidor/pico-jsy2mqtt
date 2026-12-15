@@ -1,0 +1,577 @@
+<!doctype html><html lang="fr"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Énergie · JSY</title><link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:16px;max-width:780px;background:#08121c;color:#f2f7fc;font:15px system-ui}header,.line,h2,.status{display:flex;align-items:center;justify-content:space-between;gap:6px}
+h1,h2{margin:0}h1{font-size:26px}h2{font-size:19px;margin:22px 0 12px}small,span{color:#abc3d5}small{font-size:12px}
+button,input,select,dialog,.box,.status{color:inherit;background:#102131;border:1px solid #30495c;border-radius:14px;padding:12px;font:inherit}
+button{cursor:pointer}button:active{background:#193248}.status{margin-top:16px;font-size:13px;color:#44e7c1;flex-wrap:wrap}
+#cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.card{text-align:left;overflow-wrap:anywhere;min-width:0;padding:clamp(8px,2.6vw,16px);align-self:stretch}
+.card strong{display:block;color:var(--ink);font-size:16px;min-height:25px}
+.power{font-size:clamp(19px,5.6vw,34px);font-weight:750;margin:10px 0 0}
+.flow{color:var(--ink);min-height:20px}canvas{width:100%;height:50px;margin:8px 0}
+.line{border-top:1px solid #283f50;padding:10px 0;flex-wrap:wrap;font-size:clamp(12px,3vw,15px);font-variant-numeric:tabular-nums}
+.line:first-child{border:0}.line b{margin-left:auto}#pulses .line{font-size:15px;padding:14px 0}
+dialog{max-width:min(94vw,420px);width:100%;padding:18px}dialog::backdrop{background:#000a}dialog h2{margin-top:0}label{display:block;margin:10px 0;color:#bed3e4}
+input,select{width:100%;background:#081420;color:white;margin-top:4px;padding:10px;font-size:16px}
+input[type=checkbox]{width:20px;height:20px;vertical-align:middle;accent-color:#34debc}
+input[type=color]{height:44px;padding:4px}form .pair{display:flex;gap:10px}.pair label{flex:1;min-width:0}
+form button:last-child{background:#38e2bf;color:#072129;font-weight:bold}
+#err{color:#ffb598}footer{text-align:center;padding:18px;color:#98b3c9;font-size:13px}
+body{max-width:none;padding:0}
+main{max-width:1520px;margin:auto;padding:16px 14px calc(88px + env(safe-area-inset-bottom))}
+nav{position:fixed;z-index:2;bottom:0;left:0;right:0;background:#0b1926;border-top:1px solid #284253;display:flex;padding-bottom:env(safe-area-inset-bottom)}
+nav a,nav button{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:4px;flex:1;background:none;border:0;text-decoration:none;color:#bcd0df;font:12px system-ui;min-height:62px;padding:4px;border-radius:8px}
+nav svg{width:21px;height:21px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+nav a:hover,nav button:hover,nav :focus-visible,.card:hover{background:#153143;color:#49e3c2}
+nav a:first-of-type{color:#49e3c2}
+nav h2,nav aside{display:none}
+#status{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;text-align:center;padding:12px 4px}
+#status span{font-size:11px;display:block;margin-bottom:4px}
+#status b{font-size:13px;font-weight:600}
+#status .warn{color:#ffb598}
+#status.offline{display:block;color:#ffb598}
+#pulses .line{overflow-wrap:anywhere}
+dialog{overflow:auto}dialog button{min-height:46px;overflow-wrap:anywhere}
+.line>*{min-width:0;overflow-wrap:anywhere}
+.card{display:flex;flex-direction:column;align-items:stretch}
+.card .line{width:100%}
+.card strong,.flow{overflow-wrap:anywhere}
+canvas{display:block;min-width:0}
+@media(max-width:599px){
+ dialog{width:100%;height:100%;height:100dvh;max-height:none;max-width:none;border:0;border-radius:0;margin:0;padding:20px 16px calc(18px + env(safe-area-inset-bottom))}
+ form .line{position:sticky;bottom:0;background:#102131}
+ input,select{font-size:16px;min-height:44px}
+ input[type=checkbox]{min-height:20px}
+}
+@media(max-width:359px){main{padding-inline:8px}#cards{gap:6px}nav a,nav button{font-size:11px}h2{font-size:17px}}
+@media(min-width:600px){
+ main{padding:24px 24px 100px}
+ #cards,#pulses{gap:16px}
+ #pulses{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));background:none;border:0;padding:0}
+ #pulses .line{border:1px solid #30495c;border-radius:14px;background:#102131;padding:16px;display:block}
+ #pulses b{display:block;margin-top:8px;font-size:21px}
+ #status span{display:inline;margin-right:8px;font-size:14px}
+ canvas{height:88px}nav a,nav button{flex-direction:row;gap:10px;font-size:14px}
+}
+@media(min-width:1024px){
+ body{padding-left:206px}
+ nav{top:0;bottom:0;right:auto;width:206px;flex-direction:column;border:0;border-right:1px solid #284253;padding:24px 14px;gap:6px;overflow-y:auto}
+ nav a,nav button{flex:none;justify-content:flex-start;min-height:48px;padding:12px}
+ nav h2{display:block;margin:6px 12px 24px;color:#44e7c1;font-size:18px}
+ nav aside{display:block;margin-top:auto;padding:12px;color:#abc3d5;font-size:13px;line-height:1.8}
+ main{padding:24px 30px}
+ #pulses{grid-template-columns:repeat(4,minmax(0,1fr))}
+ #cards .card{padding:18px 22px}
+ canvas{height:clamp(78px,11vh,140px)}
+ .card strong{font-size:19px}
+ .card .line{padding:7px 0}
+ #status{text-align:left;padding:14px 20px}
+}
+@media(min-width:1440px){
+ body{padding-left:242px}nav{width:242px;padding:30px 22px}
+ main{padding:32px 44px}#cards,#pulses{gap:24px}
+ .power{font-size:42px}#pulses b{font-size:25px}canvas{height:clamp(120px,15vh,190px)}
+}
+#pulses .meter-card{width:100%;text-align:left;overflow-wrap:anywhere;min-width:0;margin:0 0 8px;padding:14px}
+#pulses .meter-card strong{display:block;color:var(--ink);font-size:16px}
+#pulses .meter-card b{display:block;font-size:clamp(18px,4vw,25px);margin:8px 0}
+#pulses .meter-card small{display:block;margin-top:6px}
+#pulses .meter-card:hover{background:#153143}
+#meterWarning,#meterErr{color:#ffb598}
+[hidden]{display:none!important}
+#maintenance button{display:block;width:100%;margin:8px 0}
+#maintenance progress{width:100%;height:18px;accent-color:#38e2bf}
+#otaMessage{overflow-wrap:anywhere;white-space:pre-wrap;color:#abc3d5}
+#maintenance button:disabled{opacity:.45;cursor:default}
+
+[hidden]{display:none!important}.card,.meter-card{background:#102131;border:1px solid #30495c;border-radius:14px;cursor:default}
+#cards,#pulses{grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))}
+#pulses{display:grid;gap:12px;background:none;border:0;padding:0}
+nav button.active{color:#49e3c2;background:#153143}nav button:disabled{opacity:.55}
+#paramList button small{white-space:nowrap}button:disabled{opacity:.5;cursor:default}
+#maintenance{max-width:620px}#otaProgress{width:100%;height:18px;accent-color:#38e2bf}
+#otaPercent{font-variant-numeric:tabular-nums;color:#44e7c1}
+#loginDialog p,#err,#meterErr,#meterWarning{color:#ffb598}
+#sessionLabel{margin-left:auto;color:#abc3d5}
+@media(min-width:1024px){#pulses{grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}}
+#maintenance #otaRefresh{margin:0;flex:0 0 44px;display:grid;place-items:center;width:44px;height:44px;border:1px solid #285459;border-radius:12px;background:#102e36;color:#49e3c2;font:26px system-ui;padding:0;cursor:pointer}
+#otaRefresh:disabled{opacity:.65;cursor:wait}
+@media(prefers-reduced-motion:no-preference){#otaRefresh[aria-busy=true] span{animation:rotateOTA 1s linear infinite}}
+@keyframes rotateOTA{to{transform:rotate(360deg)}}
+#settings button{width:auto;margin:0;padding:10px;border-radius:10px;font-size:14px}
+#settings #saveAll{background:#45dfbf;color:#071523;font-weight:bold}
+#toolbar{position:sticky;top:0;z-index:3;background:#08121c;padding:10px 0;border-bottom:1px solid #264153}
+#toolbar h2{margin:0;flex-wrap:wrap}
+#toolbar h2 span{margin-left:auto;display:flex;gap:6px}
+#toolbar small{font-size:13px}
+#feedback{color:#56e6ce;overflow-wrap:anywhere}
+#paramList h3{margin:24px 0 10px;display:flex;align-items:center;justify-content:space-between;font-size:17px}
+#paramList h3 small{font-size:13px;color:#52dec4}
+#paramList table{border-spacing:0;width:100%;background:#102131;border-radius:14px;margin-bottom:8px;font-size:14px}
+#paramList td,#paramList th{padding:10px 6px;text-align:left;border-bottom:1px solid #284253;overflow-wrap:anywhere}
+#paramList th{color:#aec5d5;font-size:13px}
+#paramList input,#paramList select{margin:0;border-radius:8px;padding:8px;min-width:0;font-size:15px}
+#paramList input[type=checkbox]{margin:4px;cursor:pointer}
+#paramList input[name=name]{min-width:150px}
+#paramList input[name=weight]{width:100px;font-variant-numeric:tabular-nums}
+#paramList select[name=color]{max-width:145px}
+#paramList td:last-child{max-width:160px}
+#paramList td[colspan]{color:#ffbf91;max-width:none}
+#paramList strong{display:block;color:#62e1c8}
+#paramList .inactive tr:first-child td:not(:first-child){opacity:.7}
+#paramList .modified{outline:1px solid #42dbbf}
+#paramList .invalid{outline:2px solid #ff7878}
+@media(max-width:1399px){
+ #paramList table{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px;background:none}
+ #paramList thead{display:none}
+ #paramList tbody{display:block;background:#102131;border-radius:14px;padding:6px 12px;min-width:0}
+ #paramList tr{display:block}
+ #paramList td:not([colspan]){display:grid;grid-template-columns:36% minmax(0,1fr);align-items:center;padding:7px 0;gap:6px;max-width:none}
+ #paramList td:not([colspan]):before{content:attr(data-label);color:#bacfdd}
+ #paramList td>*{grid-column:2}
+ #paramList input[name=name]{min-width:0}
+ #paramList input,#paramList select{font-size:16px}
+ #paramList h3{font-size:16px}
+}
+#paramList input[name=offset]{font-variant-numeric:tabular-nums;min-width:110px}
+#paramList .sync{font-size:13px;margin:6px 0;color:#55e6c6;padding:8px}
+#syncDialog{width:min(94vw,420px);overflow-wrap:anywhere}
+#syncInfo{white-space:pre-line;line-height:1.55}
+#syncOffset{color:#ffcb90}
+#syncApply{background:#45dfbf;color:#071523}
+#paramList select[name=color]{max-width:118px}
+@media(min-width:1400px){#paramList table{table-layout:fixed}#paramList td,#paramList th{padding:8px 4px}#paramList input[name=name]{min-width:0}#paramList table:last-of-type th:nth-child(1){width:5%}#paramList table:last-of-type th:nth-child(2){width:8%}#paramList table:last-of-type th:nth-child(3){width:5%}#paramList table:last-of-type th:nth-child(4){width:16%}#paramList table:last-of-type th:nth-child(5){width:10%}#paramList table:last-of-type th:nth-child(6){width:9%}#paramList table:last-of-type th:nth-child(7){width:13%}#paramList table:last-of-type th:nth-child(8){width:9%}#paramList table:last-of-type th:nth-child(9){width:6%}#paramList table:last-of-type th:nth-child(10){width:10%}#paramList .sync{font-size:12px;padding:6px 2px}}
+</style>
+<body>
+<nav aria-label="Navigation principale">
+<h2>⚡ JSY · ESP32</h2>
+<button id="homeNav" class="active">Accueil</button>
+<button id="prefs">Paramètres</button>
+<button id="maintenanceNav">Maintenance</button>
+<button id="authNav">Login</button>
+<aside>JSY-MK-194G<br>Interface locale<br><b id="updated"></b></aside>
+</nav>
+<main>
+<header><div><h1>Énergie</h1><small>ESP32 · JSY-MK-194G <small id="version"></small></small></div><b id="link">Connexion…</b></header>
+<section id="home">
+<div class="status" id="status">En attente du module</div>
+<h2>Mesures électriques <small id="freq"></small></h2>
+<div id="cards"></div>
+<h2>Compteurs <small id="activeCount"></small></h2><div id="pulses"></div>
+<footer>Courbes sur 60 s · mesures en temps réel</footer>
+</section>
+<section id="settings" hidden>
+<div id="toolbar"><h2>Paramètres<span><button id="cancelAll" hidden>Annuler</button><button id="saveAll" disabled>Enregistrer</button></span></h2>
+<small id="sessionLabel">Lecture seule</small> · <small id="paramNote"></small><div id="feedback" role="status"></div></div>
+<div id="paramList"></div>
+<p><small>Les réglages sont appliqués sans redémarrage. Après modification, toutes les voies actives sont republiées sur MQTT.</small></p>
+</section>
+<section id="maintenance" hidden>
+<h2>Maintenance</h2>
+<div class="line"><span>Version installée</span><b id="otaInstalled">—</b></div>
+<div class="line"><span>Version disponible OTA</span><b id="otaAvailable">—</b><button type="button" id="otaRefresh" aria-label="Actualiser la version OTA" title="Actualiser la version OTA"><span aria-hidden="true">↻</span></button></div>
+<small id="otaChecked">Aucune vérification réussie</small>
+<button id="otaUpdate" hidden>Mettre à jour et redémarrer</button>
+<div id="otaProgressWrap" hidden><div class="line"><span id="otaPhase">Transfert</span><b id="otaPercent">0 %</b></div><progress id="otaProgress" max="1" value="0"></progress></div>
+<p id="otaMessage" role="status" aria-live="polite"></p>
+<small>Arrêter les écoulements avant mise à jour. MQTT et une base locale ou restaurée pour chaque voie active sont nécessaires. Garder cet onglet ouvert. Après une interruption, se reconnecter et relancer pour reprendre.</small>
+<details><summary>Journal OTA · derniers événements</summary><ol id="otaHistory"></ol></details>
+</section>
+</main>
+<dialog id="syncDialog" aria-labelledby="syncTitle"><h2 id="syncTitle">Synchronisation mécanique</h2>
+<p id="syncInfo"></p><label>Index mécanique relevé (<span id="readingUnit"></span>)<input id="reading" inputmode="decimal" maxlength="24"></label>
+<p id="syncOffset"></p><small>L’ESP32 calculera l’offset lors de l’enregistrement. Relever l’index juste avant d’enregistrer, de préférence sans écoulement.</small>
+<label><input type="checkbox" id="syncOK"> Je confirme la synchronisation et le recalcul.</label>
+<button id="syncLogin" hidden>Se reconnecter</button>
+<div class="line"><button id="syncCancel">Annuler</button><button id="syncApply">Appliquer</button></div></dialog>
+<dialog id="loginDialog"><form id="loginForm"><h2>Login</h2><label>Mot de passe<input name="key" type="password" autocomplete="current-password" required maxlength="128"></label><p id="loginError" role="alert"></p><div class="line"><button type="button" id="loginCancel">Annuler</button><button>Se connecter</button></div></form></dialog>
+<script>
+const $=id=>document.getElementById(id);
+let session=null,state=null,view='home',busy=false,historyData=[[],[]];
+const fmt=(v,n)=>v==null?'—':Number(v).toLocaleString('fr-FR',{minimumFractionDigits:n,maximumFractionDigits:n});
+const colors={'#32e4be':'Turquoise','#59baff':'Bleu','#c5a5ff':'Violet','#ffba75':'Orange','#ff6b81':'Rouge','#f5d76e':'Jaune','#e8eef5':'Blanc'};
+function add(p,tag,t,cls){const n=document.createElement(tag);n.textContent=t;n.className=cls||'';p.append(n);return n}
+function line(p,n,v){const l=add(p,'div','','line');add(l,'span',n);add(l,'b',v)}
+function selectColor(field,value){field.replaceChildren();for(const [v,label] of Object.entries(colors)){const o=add(field,'option',label);o.value=v}if(!colors[value]){const o=add(field,'option','Personnalisée '+value);o.value=value}field.value=value}
+function graph(parent,i,v,color){const c=add(parent,'canvas',''),scale=Math.min(window.devicePixelRatio||1,2),w=c.width=Math.round(c.clientWidth*scale),height=c.height=Math.round(c.clientHeight*scale),now=Date.now(),h=historyData[i];if(v==null){h.length=0;return}h.push([now,v]);while(h.length&&now-h[0][0]>60000)h.shift();const vals=h.map(x=>x[1]),lo=Math.min(...vals),hi=Math.max(...vals),g=c.getContext('2d');g.strokeStyle=color;g.lineWidth=2*scale;g.beginPath();for(const [t,p] of h)g.lineTo(w*(1-(now-t)/60000),height*(hi===lo?.5:.94-.88*(p-lo)/(hi-lo)));g.stroke()}
+function authUI(){
+ $('authNav').textContent=session?'Logout':'Login';$('sessionLabel').textContent=session?'Administrateur':'Lecture seule';
+ $('authNav').disabled=busy||(!session&&state&&!state.editable);
+ if(view==='settings'&&state){
+  if(!base||!syncing&&!dirty&&!busy&& !tables(state).every((a,i)=>equalRows(a,base[i])))build();
+  review()
+ }
+ otaButtons()
+}
+function render(s){
+ state=s;if(session&&!s.authenticated)session=null;
+ $('version').textContent='· v'+s.version;$('link').textContent='● En ligne';$('link').style.color='#42e6bc';
+ $('updated').textContent='Reçu à '+new Date().toLocaleTimeString('fr-FR');
+ const d=s.data,status=$('status');status.className='status';status.replaceChildren();
+ for(const [label,value,ok] of [['Wi-Fi','Connecté',true],['MQTT',s.mqtt?'Connecté':'Absent',s.mqtt],['Modbus',d.frequency==null?'Absent':'Actif',d.frequency!=null],['Index',s.storage==='rtc'?(s.journal?.nonvolatile_mode==='nvs'?'RTC + NVS':'RTC + Flash'):s.storage.toUpperCase(),!s.journal?.flash_error&&!s.journal?.storage_warning]]){const b=add(status,'div','');add(b,'span',label);add(b,'b',value,ok?'':'warn')}
+ $('freq').textContent=fmt(d.frequency,2)+' Hz';
+ if(view==='home'){
+  const cards=$('cards');cards.replaceChildren();
+  s.rows.forEach((r,i)=>{if(!r.enabled){historyData[i]=[];return}const card=add(cards,'div','','card');card.style.setProperty('--ink',r.color);add(card,'strong',r.icon+' '+r.name);const get=k=>d['ch'+(i+1)+'_'+k],p=get('power');add(card,'div',fmt(p,0)+' W','power');if(p==null)add(card,'div','Sans mesure','flow');graph(card,i,p,r.color);for(const [n,k,u,precision] of [['Tension','voltage','V',1],['Courant','current','A',2],['FP','power_factor','',2],['Énergie +','energy_pos','kWh',3],['Énergie −','energy_neg','kWh',3]])line(card,n,fmt(get(k),precision)+' '+u)});
+  if(!cards.children.length)add(cards,'small','Aucune voie active');
+  const pulses=$('pulses');pulses.replaceChildren();let n=0;
+  (s.meters||[]).forEach((r,i)=>{if(!r.enabled)return;n++;const k='pulse/'+(i+1)+'/',card=add(pulses,'div','','meter-card');card.style.setProperty('--ink',r.color);add(card,'strong',r.icon+' '+r.name);add(card,'b',d[k+'total']==null?'Index inconnu':String(d[k+'total']).replace('.',',')+' '+(d[k+'unit']||''));if(s.meter_counts?.[i]!=null){add(card,'small',s.meter_counts[i]+' impulsions brutes');if(s.journal&&!(s.journal.checked&(1<<i)))add(card,'small','Index local provisoire · synchronisation différée');}else if(s.journal)add(card,'small','+'+(s.journal.pending?.[i]??0)+' impulsions locales depuis la base inconnue');add(card,'small',String(r.weight).replace('.',',')+' '+r.input_unit+'/imp')});
+  $('activeCount').textContent=n+' entrée(s) active(s)';if(!n)add(pulses,'small','Aucun compteur actif')
+ }
+ $('otaInstalled').textContent='v'+s.version;authUI()
+}
+function show(next){if(busy||view==='settings'&&next!==view&&!discard())return;view=next;for(const [v,id] of [['home','homeNav'],['settings','prefs'],['maintenance','maintenanceNav']]){$(v).hidden=v!==next;$(id).classList.toggle('active',v===next)}if(state)render(state);if(next==='maintenance')checkVersion()}
+$('homeNav').onclick=()=>show('home');$('prefs').onclick=()=>show('settings');$('maintenanceNav').onclick=()=>show('maintenance');
+async function post(path,payload,login=false){const headers=session&&!login?{'X-Session':session}:{};const res=await fetch(path,{method:'POST',headers,body:JSON.stringify(payload),signal:AbortSignal.timeout?.(30000)});let data={};try{data=await res.json()}catch{if(res.ok&&path==='/ota')throw Error('Réponse OTA incomplète')}if(res.status===403&&!login){session=null;authUI()}if(!res.ok)throw Object.assign(Error(data.error||({403:'Connexion requise ou refusée.',409:'Conflit ou index non restauré.',429:'Trop de tentatives. Réessayer dans 30 s.'}[res.status]||'Requête refusée.')),{status:res.status});return data}
+$('authNav').onclick=async()=>{if(busy)return;if(session){if(!discard())return;try{await post('/logout',{})}catch(e){if(session){alert(e.message);return}}session=null;await refresh()}else{$('loginError').textContent='';$('loginDialog').showModal()}};
+$('loginCancel').onclick=()=>$('loginDialog').close();
+$('loginDialog').onclose=()=>$('loginForm').elements.key.value='';
+$('loginForm').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;try{const d=await post('/login',{key:e.target.elements.key.value},true);session=d.token;$('loginDialog').close();await refresh()}catch(e){$('loginError').textContent=e.message}finally{busy=false;authUI()}};
+let base=null, editors=[],dirty=false;
+const units=['L','m³','Wh','kWh','imp'];
+const tables=s=>[s.rows,s.meters||[]];
+const same=(a,b)=>Object.keys(a).every(k=>a[k]===b[k]);
+const equalRows=(a,b)=>a.length===b.length&&a.every((r,i)=>same(r,b[i]));
+function fixed(v){
+ const s=v.trim().replace(',','.');
+ if(!/^\d{1,4}(\.\d{1,3})?$/.test(s))return null;
+ const [n,d='']=s.split('.');
+ return Number(n)+'.'+d.padEnd(3,'0')
+}
+const scale=10n**12n, maxOffset=999999999999n*10n**9n;
+function scaled(v){
+ const [a,b='']=v.split('.');
+ return BigInt(a+b.padEnd(12,'0'))
+}
+function exact(v){
+ const s=(v<0n?-v:v).toString().padStart(13,'0');
+ return (v<0n?'-':'')+s.slice(0,-12)+'.'+s.slice(-12,-9)+s.slice(-9).replace(/0+$/,'')
+}
+function rawValue(count,r){
+ if(count==null||!r.weight)return null;
+ const n=BigInt(count)*scaled(r.weight);
+ if(r.input_unit===r.unit)return n;
+ const pair=r.input_unit+'>'+r.unit;
+ if(['L>m³','Wh>kWh'].includes(pair))return n/1000n;
+ if(['m³>L','kWh>Wh'].includes(pair))return n*1000n;
+ return null
+}
+function manual(v){
+ const s=v.trim().replace(',','.');
+ return /^[+-]?\d{1,9}(\.\d{1,3})?$/.test(s)?exact(scaled(s)):null
+}
+let syncing=null;
+function previewSync(){
+ const e=syncing;if(!e)return;
+ const r=e.row,n=state.meter_counts?.[e.i],v=rawValue(n,r);
+ const t=$('reading').value.trim().replace(',','.');
+ const ok=/^\d{1,20}(\.\d{1,3})?$/.test(t)&&v!==null;
+ const diff=ok?scaled(t)-v:null;
+ const prior=v===null?null:v+scaled(r.offset);
+ $('syncInfo').textContent=e.id+' · '+r.name+'\n'+n+' imp × '+r.weight+' '+r.input_unit+'/imp\nSans correction · '+(v===null?'—':exact(v))+' '+r.unit+'\nOffset · '+r.offset+' '+r.unit+'\nIndex actuel · '+(prior===null?'—':exact(prior))+' '+r.unit;
+ $('syncOffset').textContent=ok?'Offset estimé · '+exact(diff)+' '+r.unit+(diff>maxOffset||diff< -maxOffset?' · Hors limites':scaled(t)<prior?' · Attention, baisse de l’index.':''):'Saisir un index positif ou nul, trois décimales maximum.';
+ $('syncLogin').hidden=!!session;
+ $('syncApply').disabled=!session||busy||!ok||diff>maxOffset||diff< -maxOffset||!$('syncOK').checked||e.blocked
+}
+function openSync(e){
+ syncing=e;$('reading').value=e.target??'';$('syncOK').checked=false;
+ $('readingUnit').textContent=e.row.unit;previewSync();$('syncDialog').showModal()
+}
+$('syncLogin').onclick=()=>$('authNav').click();
+$('syncDialog').onclose=()=>{syncing=null};
+$('syncCancel').onclick=()=>$('syncDialog').close();
+$('reading').oninput=()=>{$('syncOK').checked=false;previewSync()};
+$('syncOK').onchange=previewSync;
+$('syncApply').onclick=()=>{
+ previewSync();if($('syncApply').disabled)return;
+ const e=syncing;e.target=exact(scaled($('reading').value.trim().replace(',','.')));
+ e.calc.checked=true;syncing=null;$('syncDialog').close();review();
+ $('feedback').textContent='Cible préparée. Enregistrer pour synchroniser avec le compteur actuel.'
+};
+function build(){
+ base=tables(state).map(a=>a.slice());editors=[];
+ const root=$('paramList');root.replaceChildren();
+ base.forEach((rows,m)=>{
+  const title=add(root,'h3',m?'Compteurs à impulsions':'Mesures électriques');
+  const badge=add(title,'small','');
+  const labels=m?['Actif','Entrée','GPIO','Nom','Coef./imp','Unité/imp','Offset','Index en','Icône','Couleur','Index brut / calculé']:['Actif','Voie','Nom','Inversion','Négatif autorisé','Icône','Couleur'];
+  const table=add(root,'table','');table.setAttribute('aria-label',title.textContent);
+  const head=table.createTHead().insertRow();
+  for(const name of labels)add(head,'th',name).scope='col';
+  rows.forEach((r,i)=>{
+   const body=table.createTBody(),tr=body.insertRow(),f={},id=(m?'Compteur ':'JSY ')+(i+1);
+   const cell=(value='')=>{const td=tr.insertCell();td.dataset.label=labels[td.cellIndex];td.textContent=value;return td};
+   function field(k,options,td=cell()){
+    const x=f[k]=add(td,Array.isArray(options)?'select':'input','');
+    x.name=k;x.setAttribute('aria-label',id+' · '+(k==='custom'?'Unité personnalisée':td.dataset.label));
+    if(options===true){x.type='checkbox';x.checked=r[k]}
+    else if(Array.isArray(options)){
+     if(k==='color')selectColor(x,r.color);
+     else{for(const t of options)add(x,'option',t);x.value=r[k]}
+    }else{x.value=r[k]||'';x.maxLength=options}
+    return x
+   }
+   field('enabled',true);cell(id);if(m)cell(state.gpios?.[i]??'—');
+   field('name',32);
+   if(m){
+    const w=field('weight',20);w.inputMode='decimal';w.value=fixed(r.weight)||r.weight;
+    w.onblur=()=>{w.value=fixed(w.value)||w.value};
+    const iu=field('input_unit',['L','m³','Wh','kWh','imp','=']);
+    iu.lastChild.textContent='Identique';iu.lastChild.value='=';
+    iu.value=units.includes(r.input_unit)?r.input_unit:'=';
+    const offset=field('offset',24);offset.inputMode='decimal';offset.onblur=()=>{offset.value=manual(offset.value)||offset.value};
+    const td=cell(),u=field('unit',[...units,'Autre'],td),c=field('custom',12,td);
+    if(!units.includes(r.unit)){u.value='Autre';c.value=r.unit}
+   }else{field('invert',true);field('allow_negative',true)}
+   field('icon',m?['💧','⚡','🔥','◉','⌂','↯']:['⚡','☀','⌂','♨','◉','↯']);
+   field('color',[]);
+   const e={m,i,id,f,body,badge};editors.push(e);
+   if(!m)return;
+   const td=cell();e.raw=add(td,'small','');e.sum=add(td,'strong','');
+   e.pending=add(td,'small','');e.sync=add(td,'button','Synchroniser','sync');e.sync.onclick=()=>openSync(e);
+   e.undo=add(td,'button','Retirer la cible','sync');e.undo.onclick=()=>{e.target=null;e.calc.checked=false;review()};
+   const more=body.insertRow().insertCell();more.colSpan=labels.length;e.more=more;
+   for(const [key,msg] of [['calc','J’accepte le recalcul de tout l’index et le risque de discontinuité dans Home Assistant.'],['off','Je confirme la désactivation et l’effacement des sauvegardes MQTT après sauvegarde locale. Le comptage local continue. Une coupure peut perdre les impulsions non sauvegardées.']]){
+    const label=add(more,'label','');const x=e[key]=add(label,'input','');x.type='checkbox';label.append(' '+msg)
+   }
+   e.problem=add(more,'div','');e.missing=add(more,'div','');
+   e.init=add(more,'div','');e.input=add(e.init,'input','');e.input.placeholder='Base brute réelle au démarrage';e.input.setAttribute('aria-label',id+' · Base brute réelle');e.input.maxLength=20;e.input.inputMode='numeric';
+   e.action=add(e.init,'button','Initialiser l’index connu');e.action.onclick=()=>initialize(e);
+   body.oninput=ev=>{
+    if([f.weight,f.unit,f.input_unit,f.custom,f.offset,f.enabled].includes(ev.target)){
+     e.calc.checked=false;e.target=null;
+     if(ev.target===f.unit&&f.unit.value==='Autre')f.input_unit.value='='
+    }
+    if(ev.target===f.enabled)e.off.checked=false
+   }
+  });
+  add(root,'small',m?'Coefficient de 0.000 à 9999.999 par impulsion. Zéro réservé aux entrées désactivées.':'Inversion échange Import et Export. Sans autorisation, la puissance négative est ramenée à zéro.')
+ });
+ root.oninput=()=>{$('feedback').textContent='';review()};
+}
+function review(){
+ if(!base||view!=='settings')return;
+ let invalid=false,changed=0;
+ for(const e of editors){
+  const {f,i,m,body}=e,r=base[m][i],row=e.row={};
+  for(const k in r)row[k]=f[k].type==='checkbox'?f[k].checked:f[k].value.trim();
+  body.classList.toggle('inactive',!row.enabled);
+  f.color.style.borderLeft='6px solid '+row.color;
+  if(m){
+   f.custom.hidden=row.unit!=='Autre';if(!f.custom.hidden)row.unit=f.custom.value.trim();
+   const v=fixed(row.weight),legacy=!fixed(r.weight)&&row.weight===r.weight;
+   row.weight=legacy||v&&v===fixed(r.weight)?r.weight:v;
+   const bad=!row.weight||row.enabled&&Number(row.weight)===0;
+   row.input_unit=f.input_unit.value==='='?row.unit:f.input_unit.value;
+   row.offset=row.offset===r.offset?r.offset:manual(row.offset);
+   const n=state.meter_counts?.[i],raw=rawValue(n,row),prev=rawValue(n,r);
+   const old=prev===null?null:prev+scaled(r.offset),target=e.target!=null;
+   const shift=target&&raw!==null?scaled(e.target)-raw:row.offset?scaled(row.offset):null;
+   const value=raw===null||shift===null?null:raw+shift;
+   const unitsChanged=row.unit!==r.unit||row.input_unit!==r.input_unit;
+   const calc=target||row.weight!==r.weight||unitsChanged||row.offset!==r.offset;
+   const verified=n!=null&&!!(state.journal?.checked&(1<<i))&&!state.journal?.fault;
+   e.blocked=bad||!row.enabled||!verified||raw===null||!row.offset;
+   const issue=bad?'Coefficient invalide.':!row.offset?'Offset signé sur trois décimales maximum.':
+    row.input_unit!==row.unit&&rawValue('1',row)===null?'Unités incompatibles.':
+    target&&e.blocked?'Synchronisation indisponible. Vérifier la voie et son index.':
+    shift>maxOffset||shift< -maxOffset?'Offset hors limites.':
+    (value!==null&&value<0n||n==null&&shift<0n&&calc)?'Index négatif ou inconnu.':'';
+   if(issue)invalid=true;
+   e.problem.textContent=issue||[unitsChanged?'Vérifier l’offset dans la nouvelle unité.':'',old!==null&&value!==null&&row.unit===r.unit&&value<old?'Attention, baisse de l’index.':'',legacy?'Ancien coefficient conservé.':''].filter(Boolean).join(' ');
+   e.raw.textContent=n==null?'Inconnu':n+' imp · '+(raw===null?'—':exact(raw))+' '+row.unit;
+   e.sum.textContent=(calc&&old!==null?exact(old)+' '+r.unit+' → ':'')+(value===null?'—':exact(value)+' '+row.unit);
+   e.pending.textContent=target?'Cible '+e.target+' '+row.unit+' · offset estimé '+(shift===null?'—':exact(shift)):'';
+   e.undo.hidden=!target;f.offset.readOnly=target;
+   e.calc.parentNode.hidden=!calc;e.off.parentNode.hidden=!r.enabled||row.enabled;
+   if(bad||calc&&!e.calc.checked||r.enabled&&!row.enabled&&!e.off.checked)invalid=true;
+   const bit=1<<i,j=state.journal,missing=j&&!((j.local_mask??j.checked)&bit);
+   e.missing.textContent=missing?'Index inconnu · '+(j.pending?.[i]??'—')+' impulsions en attente. Aucun zéro automatique.':'';
+   e.init.hidden=!(missing&&session&&r.enabled&&state.mqtt&&(state.index_absent&bit));
+   e.more.parentNode.hidden=!missing&&!calc&&!e.problem.textContent&&e.off.parentNode.hidden
+  }
+  for(const k in row){
+   const x=k==='unit'&&!f.custom.hidden?f.custom:f[k];
+   f[k].classList.toggle('modified',row[k]!==r[k]);
+   const bad=k==='offset'?!row.offset:k==='weight'?(!row.weight||row.enabled&&Number(row.weight)===0):typeof row[k]==='string'&&(!row[k]||/[\x00-\x1f\x7f]/.test(row[k]));
+   x.classList.toggle('invalid',bad);if(bad)invalid=true
+  }
+  if(e.target!=null||!same(row,r))changed++
+ }
+ previewSync();dirty=changed>0;
+ for(const e of editors){
+  const list=editors.filter(x=>x.m===e.m);
+  e.badge.textContent=list.filter(x=>x.row.enabled).length+'/'+list.length+' actives';
+  for(const x of e.body.querySelectorAll('input,select,button'))x.disabled=!session||busy||x===e.action&&dirty||x===e.sync&&e.blocked
+ }
+ $('saveAll').disabled=!session||!dirty||busy||invalid;
+ $('cancelAll').hidden=!dirty;$('cancelAll').disabled=busy;
+ $('paramNote').textContent=(!session?'Se connecter pour modifier. ':'')+(dirty?changed+' voie(s) modifiée(s). ':'')+(invalid?'Vérifier les champs et confirmations. ':'')+(state.sync_pending?'Synchronisation MQTT en attente.':'')
+}
+function discard(){
+ if(dirty&&!confirm('Abandonner les modifications non enregistrées ?'))return false;
+ dirty=false;base=null;$('feedback').textContent='';return true
+}
+window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
+$('cancelAll').onclick=()=>{if(discard()){build();review()}};
+async function initialize(e){
+ const value=e.input.value.trim();
+ if(busy||dirty||!session)return;
+ if(!/^\d{1,20}$/.test(value)){alert('Base brute entière requise.');return}
+ if(!confirm(e.id+' · Confirmer la base réelle '+value+' avant les impulsions en attente ?'))return;
+ busy=true;authUI();
+ try{await post('/initialize',{index:e.i,base:value});e.input.value='';$('feedback').textContent='Index initialisé.'}
+ catch(err){$('feedback').textContent=err.message}
+ finally{await refresh();busy=false;authUI()}
+}
+$('saveAll').onclick=async()=>{
+ review();if($('saveAll').disabled)return;
+ busy=true;requestId++;authUI();const msg=$('feedback'),done=[];let step='Contrôle';
+ msg.textContent='Enregistrement…';
+ try{
+  const references=[];
+  async function saveMeter(e){
+   step=e.id;
+   const reply=await post('/meters',{index:e.i,before:base[1][e.i],row:e.row,target:e.target??undefined});
+   if(e.target!=null)references.push(e.id+' · '+reply.reference+' imp · offset '+reply.row.offset+' '+reply.row.unit);
+   base[1][e.i]=reply.row;e.f.offset.value=reply.row.offset;e.target=null;
+   e.calc.checked=e.off.checked=false;done.push(step)
+  }
+  for(const e of editors)if(e.target!=null)await saveMeter(e);
+  if(!references.length){
+  const res=await fetch('/state',{headers:{'X-Session':session},cache:'no-store',signal:AbortSignal.timeout(15000)});
+  if(!res.ok)throw Error('État indisponible');
+  const latest=await res.json();
+  if(!latest.authenticated){session=null;throw Error('Reconnectez-vous.')}
+  if(!tables(latest).every((a,i)=>equalRows(a,base[i])))throw Error('Réglages modifiés ailleurs. Annuler puis vérifier les valeurs.');
+  }
+  const rows=editors.filter(e=>!e.m).map(e=>e.row);
+  if(!equalRows(rows,base[0])){
+   step='JSY';await post('/channels',{before:base[0],rows});base[0]=rows;done.push(step)
+  }
+  for(const e of editors)if(e.m&&!done.includes(e.id)&&!same(e.row,base[1][e.i]))await saveMeter(e);
+  msg.textContent='Paramètres enregistrés. '+references.join(' · ');dirty=false;base=null
+ }catch(err){msg.textContent=(done.length?'Confirmé '+done.join(', ')+'. ':'')+step+' · '+err.message+' Vérifier avant de réessayer.'}
+ finally{await refresh();busy=false;authUI()}
+};
+
+const otaRoot='https://raw.githubusercontent.com/Neuvidor/pico-jsy2mqtt/',manifestUrl=otaRoot+'esp32-micropython/ota-v2.json';
+let manifest=null,otaToken=null,checking=false;
+function newer(a,b){const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++){if(x[i]!==y[i])return x[i]>y[i]}return false}
+function note(t){$('otaMessage').textContent=t}
+function otaButtons(){
+ if(view==='maintenance'&&state?.ota){
+  const list=$('otaHistory');list.replaceChildren();
+  for(const item of state.ota.history||[])add(list,'li',item);
+  $('otaUpdate').textContent=['receiving','paused','verified'].includes(state.ota.phase)?'Reprendre la mise à jour':'Mettre à jour et redémarrer';
+ }
+ $('otaRefresh').disabled=checking||busy;
+ $('otaRefresh').setAttribute('aria-busy',String(checking));
+ const available=!!manifest&&!!state&&newer(manifest.version,state.version);$('otaUpdate').hidden=!available;$('otaUpdate').disabled=!session||busy||!state?.mqtt||!state?.ota_ready||state?.ota?.trial;if(available&&!busy&&session&&!state?.ota_ready)note('Mise à jour indisponible : MQTT ou base d’une voie active indisponible. Vérifier les paramètres.');}
+$('otaRefresh').onclick=checkVersion;
+async function checkVersion(){
+ if(checking||busy)return;
+ checking=true;manifest=null;otaButtons();note('Vérification en cours…');
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
+ try{
+  const r=await fetch(manifestUrl+'?t='+Date.now(),{cache:'no-store',signal:controller.signal,credentials:'omit'});
+  if(!r.ok)throw Error();
+  const m=await r.json();
+  if(!state?.ota)throw Error();
+  const files=new Set('app.mpy channels.mpy dashboard.mpy index_store.mpy meters.mpy modbus_lib.mpy ota.mpy pulses.mpy restore.mpy index.html.gz index.html'.split(' '));
+  if(!m||!/^[a-f0-9]{40}$/.test(m.blob)||typeof m.version!=='string'||!/^\d+\.\d+\.\d+$/.test(m.version)||typeof m.commit!=='string'||!/^[a-f0-9]{40}$/.test(m.commit)||m.protocol!==state.ota.protocol||
+     !Array.isArray(m.files)||m.files.length!==files.size||!m.files.every(f=>Array.isArray(f)&&f.length===3&&files.delete(f[0])&&Number.isInteger(f[1])&&f[1]>0&&f[1]<=262144&&typeof f[2]==='string'&&/^[a-f0-9]{64}$/.test(f[2])))throw new SyntaxError();
+  manifest=m;
+  $('otaAvailable').textContent='v'+m.version;
+  $('otaChecked').textContent='Dernière vérification réussie le '+new Date().toLocaleString('fr-FR');
+  note(newer(m.version,state.version)?session?'Mise à jour disponible.':'Mise à jour disponible. Se connecter pour installer.':newer(state.version,m.version)?'Version installée plus récente que la version OTA.':'Version à jour.');
+ }catch(e){
+  note((e instanceof SyntaxError?'Manifeste invalide ou incompatible.':controller.signal.aborted?'Délai de vérification dépassé.':'Vérification impossible.')+($('otaAvailable').textContent==='—'?'':' Dernière version connue affichée.'));
+ }finally{clearTimeout(timer);checking=false;otaButtons()}
+}
+function progress(p,phase){
+ $('otaProgressWrap').hidden=false;$('otaProgress').max=100;$('otaProgress').value=p;
+ $('otaPercent').textContent=p+' %';$('otaPhase').textContent=phase
+}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function retry(fn){
+ for(let i=0;;i++){
+  try{return await fn()}catch(e){
+   if(i>=3||e.status&&e.status<500)throw e;
+   note('Connexion interrompue · nouvel essai '+(i+1)+'/3');await sleep(800*2**i)
+  }
+ }
+}
+async function transfer(m){
+ const total=m.files.reduce((n,f)=>n+f[1],0);
+ const start=await retry(()=>post('/ota',{op:'begin',manifest:m}));
+ otaToken=start.token;
+ let done=start.received,base=0;
+ progress(Math.floor(done*90/total),'Transfert');note(done?'Reprise à '+done+' octets.':'Transfert en cours…');
+ for(const [name,size] of m.files){
+  if(done<base+size){
+   const bytes=await retry(async()=>{
+    const r=await fetch(otaRoot+m.commit+'/dist/ota-'+m.version+'/'+name,{credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(20000)});
+    if(!r.ok)throw Error('Téléchargement impossible · '+name);
+    const b=new Uint8Array(await r.arrayBuffer());
+    if(b.length!==size)throw Error('Taille incorrecte · '+name);
+    return b
+   });
+   for(let offset=done-base;offset<size;offset+=768){
+    const block=bytes.subarray(offset,offset+768);
+    const msg={op:'chunk',token:otaToken,name,offset,data:btoa(String.fromCharCode(...block))};
+    const ack=await retry(()=>post('/ota',msg));
+    if(ack.received!==done+block.length)throw Error('Position de reprise incorrecte');
+    done=ack.received;await sleep(60);note('Transfert en cours…');progress(Math.floor(done*90/total),'Transfert · '+name)
+   }
+  }
+  base+=size
+ }
+ progress(92,'Vérification SHA-256');
+ await retry(()=>post('/ota',{op:'finish',token:otaToken}))
+}
+async function awaitBoot(version){
+ const until=Date.now()+240000;
+ while(Date.now()<until){
+  await sleep(2200);
+  let s;
+  try{
+   const r=await fetch('/state',{cache:'no-store',signal:AbortSignal.timeout(4500)});
+   if(!r.ok)continue;
+   s=await r.json()
+  }catch{continue}
+  render(s);
+  if(s.ota?.error)throw Error(s.ota.error);
+  if(s.version===version){
+   if(s.ota?.trial===false){
+    progress(100,'Démarrage validé');note('Mise à jour validée. Recharger la page.');return
+   }
+   progress(98,'Validation MQTT et index')
+  }else if(s.ota?.phase==='idle'&&!s.ota.trial){
+   throw Error('Version active '+s.version+' · '+(s.ota.history?.[0]||'installation non confirmée'))
+  }else if(s.ota?.phase==='verified')throw Error('Installation non reçue. Relancer pour reprendre.')
+ }
+ throw Error('Validation non confirmée. Vérifier la version et le journal OTA.')
+}
+$('otaUpdate').onclick=async()=>{
+ if(busy||!session||!manifest||$('otaUpdate').disabled||!newer(manifest.version,state.version))return;
+ if(!confirm('Arrêter les écoulements avant mise à jour. Continuer ?'))return;
+ const m=manifest;busy=true;requestId++;pollController?.abort();authUI();
+ try{
+  progress(0,'Préparation');await sleep(250);
+  try{await transfer(m)}catch(e){
+   if(!session||!e.message.includes('Session expirée'))throw e;
+   await transfer(m)
+  }
+  progress(95,'Installation et redémarrage');note('En attente de la nouvelle version…');
+  try{await post('/ota',{op:'install',token:otaToken})}
+  catch(e){if(e.status)throw e}
+  await awaitBoot(m.version)
+ }catch(e){note('Mise à jour non confirmée · '+e.message);$('otaPhase').textContent='Interruption · vérifier le journal'}
+ finally{busy=false;otaToken=null;authUI();await refresh()}
+};
+let requestId=0,pollController;async function refresh(){const id=++requestId,ctrl=pollController=new AbortController(),timer=setTimeout(()=>ctrl.abort(),15000);try{const r=await fetch(view==='home'?'/live':'/state',{headers:session?{'X-Session':session}:{},cache:'no-store',signal:ctrl.signal});if(r.status===503)return;if(!r.ok)throw Error();const data=await r.json();if(id===requestId)render(data)}catch{if(id!==requestId)return;$('link').textContent='Hors ligne';$('link').style.color='#ffa889';$('status').className='status offline';$('status').textContent='Dernières valeurs reçues · données figées'}finally{clearTimeout(timer)}}
+async function tick(){if(!busy&&!document.hidden)await refresh();setTimeout(tick,1000)}tick();
+</script></body></html>

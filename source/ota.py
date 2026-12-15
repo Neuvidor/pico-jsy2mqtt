@@ -141,7 +141,8 @@ class Manager:
         name,offset,encoded=request.get("name"),request.get("offset"),request.get("data")
         if type(encoded) is not str or len(encoded)>1024 or type(offset) is not int:
             raise ValueError("Bloc invalide")
-        if self.last==(name,offset,encoded):
+        signature = (name,offset,boot.hashlib.sha256(encoded.encode()).digest())
+        if self.last==signature:
             return dict(received=self.received)
         if self.index>=len(self.manifest["files"]):
             raise ValueError("Transfert terminé")
@@ -166,7 +167,7 @@ class Manager:
             self.fail(name+" "+str(err))
             raise
         self.received+=len(data)
-        self.last=(name,offset,encoded)
+        self.last=signature
         return dict(received=self.received)
 
     def abort_pending(self, reason):
