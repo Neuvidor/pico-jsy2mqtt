@@ -1,0 +1,908 @@
+# Candidate V1.0.6 — ESPHome 2026.11.3
+# Câblage existant, aucun secret dans le dépôt.
+substitutions:
+  mqtt_root: JSY-MK-194G-TEST
+  firmware_version: "1.0.6"
+
+esphome:
+  name: jsy2mqtt
+  friendly_name: JSY2MQTT
+  min_version: 2026.11.3
+  includes:
+    - compteur.h
+  project:
+    name: neuvidor.jsy2mqtt
+    version: "${firmware_version}"
+  on_boot:
+    priority: 700
+    then:
+      - lambda: |-
+          jsy::mqtt_root="${mqtt_root}";
+          for (unsigned i=0;i<4;i++) jsy::p[i].load(i);
+          jsy::load_commission();
+          if (!jsy::commission_done && jsy::all_known() && jsy::mark_commission()) jsy::commission_done=true;
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+logger:
+  level: WARN
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+  power_save_mode: none
+mqtt:
+  id: mqtt_link
+  broker: !secret mqtt_broker
+  username: !secret mqtt_username
+  password: !secret mqtt_password
+  discovery: false
+  discover_ip: false
+  topic_prefix: null
+  log_topic: null
+  reboot_timeout: 0s
+  clean_session: true
+  birth_message:
+    topic: ${mqtt_root}/system/status
+    payload: online
+    retain: true
+  will_message:
+    topic: ${mqtt_root}/system/status
+    payload: offline
+    retain: true
+  shutdown_message:
+    topic: ${mqtt_root}/system/status
+    payload: offline
+    retain: true
+  on_connect:
+    then:
+      - lambda: |-
+          jsy::sent.clear(); jsy::connected_at=millis();
+          for(auto &p:jsy::p) p.remote={};
+  on_message:
+    - topic: ${mqtt_root}/pulse/1/raw_count
+      qos: 1
+      then:
+        - lambda: 'jsy::p[0].remote.raw=x;'
+    - topic: ${mqtt_root}/pulse/1/revision
+      qos: 1
+      then:
+        - lambda: 'jsy::p[0].remote.rev=x;'
+    - topic: ${mqtt_root}/pulse/2/raw_count
+      qos: 1
+      then:
+        - lambda: 'jsy::p[1].remote.raw=x;'
+    - topic: ${mqtt_root}/pulse/2/revision
+      qos: 1
+      then:
+        - lambda: 'jsy::p[1].remote.rev=x;'
+    - topic: ${mqtt_root}/pulse/3/raw_count
+      qos: 1
+      then:
+        - lambda: 'jsy::p[2].remote.raw=x;'
+    - topic: ${mqtt_root}/pulse/3/revision
+      qos: 1
+      then:
+        - lambda: 'jsy::p[2].remote.rev=x;'
+    - topic: ${mqtt_root}/pulse/4/raw_count
+      qos: 1
+      then:
+        - lambda: 'jsy::p[3].remote.raw=x;'
+    - topic: ${mqtt_root}/pulse/4/revision
+      qos: 1
+      then:
+        - lambda: 'jsy::p[3].remote.rev=x;'
+web_server:
+  port: 80
+  version: 3
+  local: false
+  js_url: ""
+  js_include: jsy-web.js
+  log: false
+ota:
+  - platform: esphome
+    password: !secret ota_password
+preferences:
+  flash_write_interval: 0s
+globals:
+  - id: git_blob_cleanup_105
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+uart:
+  id: jsy_uart
+  tx_pin: GPIO17
+  rx_pin: GPIO16
+  baud_rate: 4800
+  rx_buffer_size: 256
+modbus:
+  id: jsy_bus
+  uart_id: jsy_uart
+  send_wait_time: 200ms
+  turnaround_time: 10ms
+modbus_controller:
+  - id: jsy_controller
+    modbus_id: jsy_bus
+    address: 1
+    update_interval: 200ms
+    command_throttle: 0ms
+    max_cmd_retries: 0
+
+switch:
+  - platform: template
+    id: e1_enabled
+    name: "JSY 1 - Active"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: e1_invert
+    name: "JSY 1 - Inversion"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+  - platform: template
+    id: e1_negative
+    name: "JSY 1 - Négatif autorisé"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: e2_enabled
+    name: "JSY 2 - Active"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: e2_invert
+    name: "JSY 2 - Inversion"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+  - platform: template
+    id: e2_negative
+    name: "JSY 2 - Négatif autorisé"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: p1_enabled
+    name: "Compteur 1 - Actif"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+  - platform: template
+    id: p2_enabled
+    name: "Compteur 2 - Actif"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+  - platform: template
+    id: p3_enabled
+    name: "Compteur 3 - Actif"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+  - platform: template
+    id: p4_enabled
+    name: "Compteur 4 - Actif"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+text:
+  - platform: template
+    id: e1_name
+    name: "JSY 1 - Nom"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "Voie 1"
+    min_length: 0
+    max_length: 32
+  - platform: template
+    id: e2_name
+    name: "JSY 2 - Nom"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "Voie 2"
+    min_length: 0
+    max_length: 32
+  - platform: template
+    id: p1_name
+    name: "Compteur 1 - Nom"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "Compteur 1"
+    min_length: 0
+    max_length: 32
+  - platform: template
+    id: p1_factor
+    name: "Compteur 1 - Coefficient"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "1.000"
+    min_length: 0
+    max_length: 20
+  - platform: template
+    id: p1_input
+    name: "Compteur 1 - Unité par impulsion"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "imp"
+    min_length: 0
+    max_length: 12
+  - platform: template
+    id: p1_unit
+    name: "Compteur 1 - Unité index"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "imp"
+    min_length: 0
+    max_length: 12
+  - platform: template
+    id: p1_offset
+    name: "Compteur 1 - Offset"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "0.000"
+    min_length: 0
+    max_length: 24
+  - platform: template
+    id: p1_target
+    name: "Compteur 1 - Index physique cible"
+    mode: text
+    optimistic: true
+    restore_value: false
+    initial_value: ""
+    min_length: 0
+    max_length: 24
+  - platform: template
+    id: p2_name
+    name: "Compteur 2 - Nom"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "Compteur 2"
+    min_length: 0
+    max_length: 32
+  - platform: template
+    id: p2_factor
+    name: "Compteur 2 - Coefficient"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "1.000"
+    min_length: 0
+    max_length: 20
+  - platform: template
+    id: p2_input
+    name: "Compteur 2 - Unité par impulsion"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "imp"
+    min_length: 0
+    max_length: 12
+  - platform: template
+    id: p2_unit
+    name: "Compteur 2 - Unité index"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "imp"
+    min_length: 0
+    max_length: 12
+  - platform: template
+    id: p2_offset
+    name: "Compteur 2 - Offset"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "0.000"
+    min_length: 0
+    max_length: 24
+  - platform: template
+    id: p2_target
+    name: "Compteur 2 - Index physique cible"
+    mode: text
+    optimistic: true
+    restore_value: false
+    initial_value: ""
+    min_length: 0
+    max_length: 24
+  - platform: template
+    id: p3_name
+    name: "Compteur 3 - Nom"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "Compteur 3"
+    min_length: 0
+    max_length: 32
+  - platform: template
+    id: p3_factor
+    name: "Compteur 3 - Coefficient"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "1.000"
+    min_length: 0
+    max_length: 20
+  - platform: template
+    id: p3_input
+    name: "Compteur 3 - Unité par impulsion"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "imp"
+    min_length: 0
+    max_length: 12
+  - platform: template
+    id: p3_unit
+    name: "Compteur 3 - Unité index"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "imp"
+    min_length: 0
+    max_length: 12
+  - platform: template
+    id: p3_offset
+    name: "Compteur 3 - Offset"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "0.000"
+    min_length: 0
+    max_length: 24
+  - platform: template
+    id: p3_target
+    name: "Compteur 3 - Index physique cible"
+    mode: text
+    optimistic: true
+    restore_value: false
+    initial_value: ""
+    min_length: 0
+    max_length: 24
+  - platform: template
+    id: p4_name
+    name: "Compteur 4 - Nom"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "Compteur 4"
+    min_length: 0
+    max_length: 32
+  - platform: template
+    id: p4_factor
+    name: "Compteur 4 - Coefficient"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "1.000"
+    min_length: 0
+    max_length: 20
+  - platform: template
+    id: p4_input
+    name: "Compteur 4 - Unité par impulsion"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "imp"
+    min_length: 0
+    max_length: 12
+  - platform: template
+    id: p4_unit
+    name: "Compteur 4 - Unité index"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "imp"
+    min_length: 0
+    max_length: 12
+  - platform: template
+    id: p4_offset
+    name: "Compteur 4 - Offset"
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "0.000"
+    min_length: 0
+    max_length: 24
+  - platform: template
+    id: p4_target
+    name: "Compteur 4 - Index physique cible"
+    mode: text
+    optimistic: true
+    restore_value: false
+    initial_value: ""
+    min_length: 0
+    max_length: 24
+
+button:
+  - platform: template
+    name: "Mise en service initiale"
+    on_press:
+      - lambda: |-
+          if (!id(mqtt_link).is_connected() || uint32_t(millis()-jsy::connected_at)<5000) return;
+          jsy::commission();
+  - platform: template
+    name: "Compteur 1 - Aligner index physique"
+    on_press:
+      - lambda: |-
+          auto &p=jsy::p[0]; int64_t rate,target,raw,corrected;
+          if (!p.r.known || p.fault || !jsy::rate(id(p1_factor).state,id(p1_input).state,id(p1_unit).state,rate) || !jsy::milli(id(p1_target).state,target,false) || target>INT64_MAX/1000 || !jsy::value(p.r.raw,rate,0,raw,corrected)) return;
+          int64_t diff=target*1000-raw;
+          if(diff%1000) return;  // offset limité à 0.001
+          auto call=id(p1_offset).make_call(); call.set_value(jsy::decimal(diff)); call.perform();
+  - platform: template
+    name: "Compteur 2 - Aligner index physique"
+    on_press:
+      - lambda: |-
+          auto &p=jsy::p[1]; int64_t rate,target,raw,corrected;
+          if (!p.r.known || p.fault || !jsy::rate(id(p2_factor).state,id(p2_input).state,id(p2_unit).state,rate) || !jsy::milli(id(p2_target).state,target,false) || target>INT64_MAX/1000 || !jsy::value(p.r.raw,rate,0,raw,corrected)) return;
+          int64_t diff=target*1000-raw;
+          if(diff%1000) return;  // offset limité à 0.001
+          auto call=id(p2_offset).make_call(); call.set_value(jsy::decimal(diff)); call.perform();
+  - platform: template
+    name: "Compteur 3 - Aligner index physique"
+    on_press:
+      - lambda: |-
+          auto &p=jsy::p[2]; int64_t rate,target,raw,corrected;
+          if (!p.r.known || p.fault || !jsy::rate(id(p3_factor).state,id(p3_input).state,id(p3_unit).state,rate) || !jsy::milli(id(p3_target).state,target,false) || target>INT64_MAX/1000 || !jsy::value(p.r.raw,rate,0,raw,corrected)) return;
+          int64_t diff=target*1000-raw;
+          if(diff%1000) return;  // offset limité à 0.001
+          auto call=id(p3_offset).make_call(); call.set_value(jsy::decimal(diff)); call.perform();
+  - platform: template
+    name: "Compteur 4 - Aligner index physique"
+    on_press:
+      - lambda: |-
+          auto &p=jsy::p[3]; int64_t rate,target,raw,corrected;
+          if (!p.r.known || p.fault || !jsy::rate(id(p4_factor).state,id(p4_input).state,id(p4_unit).state,rate) || !jsy::milli(id(p4_target).state,target,false) || target>INT64_MAX/1000 || !jsy::value(p.r.raw,rate,0,raw,corrected)) return;
+          int64_t diff=target*1000-raw;
+          if(diff%1000) return;  // offset limité à 0.001
+          auto call=id(p4_offset).make_call(); call.set_value(jsy::decimal(diff)); call.perform();
+
+  - platform: template
+    name: "Compteur 1 - Reset"
+    on_press:
+      - lambda: |-
+          auto &p=jsy::p[0];
+          if (!jsy::commission_done || !id(mqtt_link).is_connected() || uint32_t(millis()-jsy::connected_at)<5000 || !p.can_reset()) {id(reset_view).publish_state("Reset 1 refusé : vérifier index, MQTT et stockage");return;}
+          id(pcnt1).update(); p.reconcile();
+          if (!p.reset()) {id(reset_view).publish_state("Reset 1 non confirmé : vérifier stockage/conflit");return;}
+          id(reset_view).publish_state("Reset 1 enregistré en NVS ; MQTT en cours");
+  - platform: template
+    name: "Compteur 2 - Reset"
+    on_press:
+      - lambda: |-
+          auto &p=jsy::p[1];
+          if (!jsy::commission_done || !id(mqtt_link).is_connected() || uint32_t(millis()-jsy::connected_at)<5000 || !p.can_reset()) {id(reset_view).publish_state("Reset 2 refusé : vérifier index, MQTT et stockage");return;}
+          id(pcnt2).update(); p.reconcile();
+          if (!p.reset()) {id(reset_view).publish_state("Reset 2 non confirmé : vérifier stockage/conflit");return;}
+          id(reset_view).publish_state("Reset 2 enregistré en NVS ; MQTT en cours");
+  - platform: template
+    name: "Compteur 3 - Reset"
+    on_press:
+      - lambda: |-
+          auto &p=jsy::p[2];
+          if (!jsy::commission_done || !id(mqtt_link).is_connected() || uint32_t(millis()-jsy::connected_at)<5000 || !p.can_reset()) {id(reset_view).publish_state("Reset 3 refusé : vérifier index, MQTT et stockage");return;}
+          id(pcnt3).update(); p.reconcile();
+          if (!p.reset()) {id(reset_view).publish_state("Reset 3 non confirmé : vérifier stockage/conflit");return;}
+          id(reset_view).publish_state("Reset 3 enregistré en NVS ; MQTT en cours");
+  - platform: template
+    name: "Compteur 4 - Reset"
+    on_press:
+      - lambda: |-
+          auto &p=jsy::p[3];
+          if (!jsy::commission_done || !id(mqtt_link).is_connected() || uint32_t(millis()-jsy::connected_at)<5000 || !p.can_reset()) {id(reset_view).publish_state("Reset 4 refusé : vérifier index, MQTT et stockage");return;}
+          id(pcnt4).update(); p.reconcile();
+          if (!p.reset()) {id(reset_view).publish_state("Reset 4 non confirmé : vérifier stockage/conflit");return;}
+          id(reset_view).publish_state("Reset 4 enregistré en NVS ; MQTT en cours");
+  - platform: template
+    name: "Reset tous les compteurs"
+    on_press:
+      - lambda: |-
+          if (!jsy::commission_done || !id(mqtt_link).is_connected() || uint32_t(millis()-jsy::connected_at)<5000) {id(reset_view).publish_state("Reset global refusé : vérifier mise en service et MQTT");return;}
+          id(pcnt1).update(); id(pcnt2).update(); id(pcnt3).update(); id(pcnt4).update();
+          for(auto &p:jsy::p) {p.reconcile(); if(!p.can_reset()||!p.save()){id(reset_view).publish_state("Reset global refusé : index ou stockage non sûr");return;}}
+          unsigned done=0;
+          for(auto &p:jsy::p){if(!p.reset())break; ++done;}
+          id(reset_view).publish_state(done==4?"4 resets enregistrés en NVS ; MQTT en cours":"Reset global partiel/non confirmé : "+std::to_string(done)+"/4 sauvegardes confirmées");
+
+sensor:
+  - platform: template
+    id: e1_voltage
+    name: "JSY 1 - Tension"
+    update_interval: never
+    accuracy_decimals: 1
+    unit_of_measurement: "V"
+  - platform: template
+    id: e1_current
+    name: "JSY 1 - Courant"
+    update_interval: never
+    accuracy_decimals: 1
+    unit_of_measurement: "A"
+  - platform: template
+    id: e1_power
+    name: "JSY 1 - Puissance"
+    update_interval: never
+    accuracy_decimals: 0
+    unit_of_measurement: "W"
+  - platform: template
+    id: e1_energy_pos
+    name: "JSY 1 - Énergie +"
+    update_interval: never
+    accuracy_decimals: 3
+    unit_of_measurement: "kWh"
+  - platform: template
+    id: e1_power_factor
+    name: "JSY 1 - Facteur de puissance"
+    update_interval: never
+    accuracy_decimals: 2
+  - platform: template
+    id: e1_energy_neg
+    name: "JSY 1 - Énergie -"
+    update_interval: never
+    accuracy_decimals: 3
+    unit_of_measurement: "kWh"
+  - platform: template
+    id: e2_voltage
+    name: "JSY 2 - Tension"
+    update_interval: never
+    accuracy_decimals: 1
+    unit_of_measurement: "V"
+  - platform: template
+    id: e2_current
+    name: "JSY 2 - Courant"
+    update_interval: never
+    accuracy_decimals: 1
+    unit_of_measurement: "A"
+  - platform: template
+    id: e2_power
+    name: "JSY 2 - Puissance"
+    update_interval: never
+    accuracy_decimals: 0
+    unit_of_measurement: "W"
+  - platform: template
+    id: e2_energy_pos
+    name: "JSY 2 - Énergie +"
+    update_interval: never
+    accuracy_decimals: 3
+    unit_of_measurement: "kWh"
+  - platform: template
+    id: e2_power_factor
+    name: "JSY 2 - Facteur de puissance"
+    update_interval: never
+    accuracy_decimals: 2
+  - platform: template
+    id: e2_energy_neg
+    name: "JSY 2 - Énergie -"
+    update_interval: never
+    accuracy_decimals: 3
+    unit_of_measurement: "kWh"
+  - platform: modbus_controller
+    modbus_controller_id: jsy_controller
+    id: jsy_frequency
+    name: "JSY - Fréquence"
+    unit_of_measurement: Hz
+    accuracy_decimals: 1
+    custom_pdu: [0x03, 0x00, 0x48, 0x00, 0x0E]
+    value_type: U_WORD
+    response_size: 56
+    lambda: |-
+      if(data.size()!=56) return NAN;
+      jsy::last_frame=millis(); jsy::frame_seen=true;
+      auto emit=[&](sensor::Sensor *s,const std::string &key,double value,int decimals,bool enabled){
+        if(enabled){if(!s->has_state()||fabs(s->state-value)>0.00001) s->publish_state(value);jsy::send(id(mqtt_link),key,jsy::fmt(value,decimals));}
+        else {if(!std::isnan(s->state))s->publish_state(NAN);jsy::send(id(mqtt_link),key,"");}
+      };
+      emit(id(e1_voltage),"electricity/1/voltage",jsy::reading(data.data(),0,0,id(e1_invert).state,id(e1_negative).state),1,id(e1_enabled).state);
+      emit(id(e1_current),"electricity/1/current",jsy::reading(data.data(),0,1,id(e1_invert).state,id(e1_negative).state),1,id(e1_enabled).state);
+      emit(id(e1_power),"electricity/1/power",jsy::reading(data.data(),0,2,id(e1_invert).state,id(e1_negative).state),0,id(e1_enabled).state);
+      emit(id(e1_energy_pos),"electricity/1/energy_pos",jsy::reading(data.data(),0,3,id(e1_invert).state,id(e1_negative).state),3,id(e1_enabled).state);
+      emit(id(e1_power_factor),"electricity/1/power_factor",jsy::reading(data.data(),0,4,id(e1_invert).state,id(e1_negative).state),2,id(e1_enabled).state);
+      emit(id(e1_energy_neg),"electricity/1/energy_neg",jsy::reading(data.data(),0,5,id(e1_invert).state,id(e1_negative).state),3,id(e1_enabled).state);
+      emit(id(e2_voltage),"electricity/2/voltage",jsy::reading(data.data(),1,0,id(e2_invert).state,id(e2_negative).state),1,id(e2_enabled).state);
+      emit(id(e2_current),"electricity/2/current",jsy::reading(data.data(),1,1,id(e2_invert).state,id(e2_negative).state),1,id(e2_enabled).state);
+      emit(id(e2_power),"electricity/2/power",jsy::reading(data.data(),1,2,id(e2_invert).state,id(e2_negative).state),0,id(e2_enabled).state);
+      emit(id(e2_energy_pos),"electricity/2/energy_pos",jsy::reading(data.data(),1,3,id(e2_invert).state,id(e2_negative).state),3,id(e2_enabled).state);
+      emit(id(e2_power_factor),"electricity/2/power_factor",jsy::reading(data.data(),1,4,id(e2_invert).state,id(e2_negative).state),2,id(e2_enabled).state);
+      emit(id(e2_energy_neg),"electricity/2/energy_neg",jsy::reading(data.data(),1,5,id(e2_invert).state,id(e2_negative).state),3,id(e2_enabled).state);
+      double f=round(jsy::word(data.data(),7)/10.0)/10;
+      jsy::send(id(mqtt_link),"electricity/frequency",jsy::fmt(f,1));
+      return f;
+  - platform: pulse_counter
+    id: pcnt1
+    pin:
+      number: GPIO25
+      mode:
+        input: true
+        pullup: true
+    use_pcnt: true
+    internal_filter: 12us
+    count_mode:
+      rising_edge: DISABLE
+      falling_edge: INCREMENT
+    update_interval: 10ms
+    internal: true
+    total:
+      id: pcnt_total1
+      internal: true
+      on_raw_value:
+        then:
+          - lambda: |-
+              auto &p=jsy::p[0]; p.add(uint32_t(x));
+              if(x>=1000000){p.last=0;id(pcnt1).set_total_pulses(0);}
+              if(p.dirty) p.save();
+  - platform: pulse_counter
+    id: pcnt2
+    pin:
+      number: GPIO26
+      mode:
+        input: true
+        pullup: true
+    use_pcnt: true
+    internal_filter: 12us
+    count_mode:
+      rising_edge: DISABLE
+      falling_edge: INCREMENT
+    update_interval: 10ms
+    internal: true
+    total:
+      id: pcnt_total2
+      internal: true
+      on_raw_value:
+        then:
+          - lambda: |-
+              auto &p=jsy::p[1]; p.add(uint32_t(x));
+              if(x>=1000000){p.last=0;id(pcnt2).set_total_pulses(0);}
+              if(p.dirty) p.save();
+  - platform: pulse_counter
+    id: pcnt3
+    pin:
+      number: GPIO27
+      mode:
+        input: true
+        pullup: true
+    use_pcnt: true
+    internal_filter: 12us
+    count_mode:
+      rising_edge: DISABLE
+      falling_edge: INCREMENT
+    update_interval: 10ms
+    internal: true
+    total:
+      id: pcnt_total3
+      internal: true
+      on_raw_value:
+        then:
+          - lambda: |-
+              auto &p=jsy::p[2]; p.add(uint32_t(x));
+              if(x>=1000000){p.last=0;id(pcnt3).set_total_pulses(0);}
+              if(p.dirty) p.save();
+  - platform: pulse_counter
+    id: pcnt4
+    pin:
+      number: GPIO32
+      mode:
+        input: true
+        pullup: true
+    use_pcnt: true
+    internal_filter: 12us
+    count_mode:
+      rising_edge: DISABLE
+      falling_edge: INCREMENT
+    update_interval: 10ms
+    internal: true
+    total:
+      id: pcnt_total4
+      internal: true
+      on_raw_value:
+        then:
+          - lambda: |-
+              auto &p=jsy::p[3]; p.add(uint32_t(x));
+              if(x>=1000000){p.last=0;id(pcnt4).set_total_pulses(0);}
+              if(p.dirty) p.save();
+  - platform: wifi_signal
+    id: wifi_rssi
+    name: "Wi-Fi RSSI"
+    update_interval: 15s
+text_sensor:
+  - platform: template
+    id: reset_view
+    name: "Résultat reset compteurs"
+    update_interval: never
+  - platform: template
+    id: commission_view
+    name: "Mise en service"
+    update_interval: never
+  - platform: wifi_info
+    ip_address:
+      id: wifi_ip
+      name: "Adresse IP"
+    mac_address:
+      id: wifi_mac
+      name: "Adresse MAC"
+  - platform: template
+    id: p1_raw_view
+    name: "Compteur 1 - Index brut"
+    update_interval: never
+  - platform: template
+    id: p1_value_view
+    name: "Compteur 1 - Index corrigé"
+    update_interval: never
+  - platform: template
+    id: p1_status_view
+    name: "Compteur 1 - État du compteur"
+    update_interval: never
+  - platform: template
+    id: p2_raw_view
+    name: "Compteur 2 - Index brut"
+    update_interval: never
+  - platform: template
+    id: p2_value_view
+    name: "Compteur 2 - Index corrigé"
+    update_interval: never
+  - platform: template
+    id: p2_status_view
+    name: "Compteur 2 - État du compteur"
+    update_interval: never
+  - platform: template
+    id: p3_raw_view
+    name: "Compteur 3 - Index brut"
+    update_interval: never
+  - platform: template
+    id: p3_value_view
+    name: "Compteur 3 - Index corrigé"
+    update_interval: never
+  - platform: template
+    id: p3_status_view
+    name: "Compteur 3 - État du compteur"
+    update_interval: never
+  - platform: template
+    id: p4_raw_view
+    name: "Compteur 4 - Index brut"
+    update_interval: never
+  - platform: template
+    id: p4_value_view
+    name: "Compteur 4 - Index corrigé"
+    update_interval: never
+  - platform: template
+    id: p4_status_view
+    name: "Compteur 4 - État du compteur"
+    update_interval: never
+
+interval:
+  - interval: 100ms
+    then:
+      - lambda: |-
+          auto *m=id(mqtt_link);
+          bool net=m->is_connected() && uint32_t(millis()-jsy::connected_at)>=5000;
+          bool all=true;
+          auto show=[](text_sensor::TextSensor *s,const std::string &v){if(s->state!=v)s->publish_state(v);};
+          {
+            auto &p=jsy::p[0]; std::string prefix="pulse/1/";
+            bool active=id(p1_enabled).state;
+            if(net) p.reconcile();
+            bool durable=p.save();
+            int64_t rate,off,raw,corrected;
+            bool valid=jsy::rate(id(p1_factor).state,id(p1_input).state,id(p1_unit).state,rate)&&jsy::milli(id(p1_offset).state,off)&&jsy::value(p.r.raw,rate,off,raw,corrected);
+            bool safe=p.r.known&&durable&&!p.fault&&!p.conflict;
+            bool ready=safe&&valid;
+            show(id(p1_raw_view),p.r.known?std::to_string(p.r.raw):"Inconnu (+"+std::to_string(p.r.raw)+" en attente)");
+            show(id(p1_value_view),p.r.known&&valid?jsy::decimal(corrected)+" "+id(p1_unit).state:"Inconnu");
+            show(id(p1_status_view),p.conflict?"Conflit MQTT":p.fault||!durable?"Erreur stockage/compteur":!p.r.known?"Base inconnue":!valid?"Paramètres invalides":active?"Actif":"Désactivé");
+            if(active&&!ready)all=false;
+            if(net){
+              jsy::send(m,prefix+"status",active&&ready?"online":"offline");
+              if(active||safe){
+                jsy::send(m,prefix+"name",id(p1_name).state);
+                jsy::send(m,prefix+"factor",id(p1_factor).state);
+                jsy::send(m,prefix+"input_unit",id(p1_input).state);
+                jsy::send(m,prefix+"unit",id(p1_unit).state);
+                jsy::send(m,prefix+"offset",id(p1_offset).state);
+                if(safe && jsy::send(m,prefix+"revision",p.r.revision_text(),1) && jsy::send(m,prefix+"raw_count",std::to_string(p.r.raw),1)){
+                  jsy::send(m,prefix+"raw_total",valid?jsy::decimal(raw):"",1);
+                  jsy::send(m,prefix+"value",valid?jsy::decimal(corrected):"",1);
+                }
+              } // Les sauvegardes retained restent à jour même pour une voie désactivée.
+            }
+          }
+          {
+            auto &p=jsy::p[1]; std::string prefix="pulse/2/";
+            bool active=id(p2_enabled).state;
+            if(net) p.reconcile();
+            bool durable=p.save();
+            int64_t rate,off,raw,corrected;
+            bool valid=jsy::rate(id(p2_factor).state,id(p2_input).state,id(p2_unit).state,rate)&&jsy::milli(id(p2_offset).state,off)&&jsy::value(p.r.raw,rate,off,raw,corrected);
+            bool safe=p.r.known&&durable&&!p.fault&&!p.conflict;
+            bool ready=safe&&valid;
+            show(id(p2_raw_view),p.r.known?std::to_string(p.r.raw):"Inconnu (+"+std::to_string(p.r.raw)+" en attente)");
+            show(id(p2_value_view),p.r.known&&valid?jsy::decimal(corrected)+" "+id(p2_unit).state:"Inconnu");
+            show(id(p2_status_view),p.conflict?"Conflit MQTT":p.fault||!durable?"Erreur stockage/compteur":!p.r.known?"Base inconnue":!valid?"Paramètres invalides":active?"Actif":"Désactivé");
+            if(active&&!ready)all=false;
+            if(net){
+              jsy::send(m,prefix+"status",active&&ready?"online":"offline");
+              if(active||safe){
+                jsy::send(m,prefix+"name",id(p2_name).state);
+                jsy::send(m,prefix+"factor",id(p2_factor).state);
+                jsy::send(m,prefix+"input_unit",id(p2_input).state);
+                jsy::send(m,prefix+"unit",id(p2_unit).state);
+                jsy::send(m,prefix+"offset",id(p2_offset).state);
+                if(safe && jsy::send(m,prefix+"revision",p.r.revision_text(),1) && jsy::send(m,prefix+"raw_count",std::to_string(p.r.raw),1)){
+                  jsy::send(m,prefix+"raw_total",valid?jsy::decimal(raw):"",1);
+                  jsy::send(m,prefix+"value",valid?jsy::decimal(corrected):"",1);
+                }
+              } // Les sauvegardes retained restent à jour même pour une voie désactivée.
+            }
+          }
+          {
+            auto &p=jsy::p[2]; std::string prefix="pulse/3/";
+            bool active=id(p3_enabled).state;
+            if(net) p.reconcile();
+            bool durable=p.save();
+            int64_t rate,off,raw,corrected;
+            bool valid=jsy::rate(id(p3_factor).state,id(p3_input).state,id(p3_unit).state,rate)&&jsy::milli(id(p3_offset).state,off)&&jsy::value(p.r.raw,rate,off,raw,corrected);
+            bool safe=p.r.known&&durable&&!p.fault&&!p.conflict;
+            bool ready=safe&&valid;
+            show(id(p3_raw_view),p.r.known?std::to_string(p.r.raw):"Inconnu (+"+std::to_string(p.r.raw)+" en attente)");
+            show(id(p3_value_view),p.r.known&&valid?jsy::decimal(corrected)+" "+id(p3_unit).state:"Inconnu");
+            show(id(p3_status_view),p.conflict?"Conflit MQTT":p.fault||!durable?"Erreur stockage/compteur":!p.r.known?"Base inconnue":!valid?"Paramètres invalides":active?"Actif":"Désactivé");
+            if(active&&!ready)all=false;
+            if(net){
+              jsy::send(m,prefix+"status",active&&ready?"online":"offline");
+              if(active||safe){
+                jsy::send(m,prefix+"name",id(p3_name).state);
+                jsy::send(m,prefix+"factor",id(p3_factor).state);
+                jsy::send(m,prefix+"input_unit",id(p3_input).state);
+                jsy::send(m,prefix+"unit",id(p3_unit).state);
+                jsy::send(m,prefix+"offset",id(p3_offset).state);
+                if(safe && jsy::send(m,prefix+"revision",p.r.revision_text(),1) && jsy::send(m,prefix+"raw_count",std::to_string(p.r.raw),1)){
+                  jsy::send(m,prefix+"raw_total",valid?jsy::decimal(raw):"",1);
+                  jsy::send(m,prefix+"value",valid?jsy::decimal(corrected):"",1);
+                }
+              } // Les sauvegardes retained restent à jour même pour une voie désactivée.
+            }
+          }
+          {
+            auto &p=jsy::p[3]; std::string prefix="pulse/4/";
+            bool active=id(p4_enabled).state;
+            if(net) p.reconcile();
+            bool durable=p.save();
+            int64_t rate,off,raw,corrected;
+            bool valid=jsy::rate(id(p4_factor).state,id(p4_input).state,id(p4_unit).state,rate)&&jsy::milli(id(p4_offset).state,off)&&jsy::value(p.r.raw,rate,off,raw,corrected);
+            bool safe=p.r.known&&durable&&!p.fault&&!p.conflict;
+            bool ready=safe&&valid;
+            show(id(p4_raw_view),p.r.known?std::to_string(p.r.raw):"Inconnu (+"+std::to_string(p.r.raw)+" en attente)");
+            show(id(p4_value_view),p.r.known&&valid?jsy::decimal(corrected)+" "+id(p4_unit).state:"Inconnu");
+            show(id(p4_status_view),p.conflict?"Conflit MQTT":p.fault||!durable?"Erreur stockage/compteur":!p.r.known?"Base inconnue":!valid?"Paramètres invalides":active?"Actif":"Désactivé");
+            if(active&&!ready)all=false;
+            if(net){
+              jsy::send(m,prefix+"status",active&&ready?"online":"offline");
+              if(active||safe){
+                jsy::send(m,prefix+"name",id(p4_name).state);
+                jsy::send(m,prefix+"factor",id(p4_factor).state);
+                jsy::send(m,prefix+"input_unit",id(p4_input).state);
+                jsy::send(m,prefix+"unit",id(p4_unit).state);
+                jsy::send(m,prefix+"offset",id(p4_offset).state);
+                if(safe && jsy::send(m,prefix+"revision",p.r.revision_text(),1) && jsy::send(m,prefix+"raw_count",std::to_string(p.r.raw),1)){
+                  jsy::send(m,prefix+"raw_total",valid?jsy::decimal(raw):"",1);
+                  jsy::send(m,prefix+"value",valid?jsy::decimal(corrected):"",1);
+                }
+              } // Les sauvegardes retained restent à jour même pour une voie désactivée.
+            }
+          }
+          if(!jsy::commission_done && jsy::all_known() && jsy::mark_commission()) jsy::commission_done=true;
+          show(id(commission_view),jsy::commission_done?(jsy::all_known()?"Terminée":"Index inconnu - récupération requise"):(net?"Première mise en service disponible":"Attente MQTT"));
+          if(net){
+            jsy::send(m,"pulse/status",all?"online":"offline");
+            jsy::send(m,"electricity/status",jsy::frame_seen&&uint32_t(millis()-jsy::last_frame)<1000?"online":"offline");
+            jsy::send(m,"electricity/1/name",id(e1_enabled).state?id(e1_name).state:"");
+            jsy::send(m,"electricity/2/name",id(e2_enabled).state?id(e2_name).state:"");
+            jsy::send(m,"system/version","${firmware_version}");
+            // Migration unique : payload vide retained, QoS 1. Plus de publication normale.
+            if(!id(git_blob_cleanup_105) && jsy::send(m,"system/git_blob","",1)) id(git_blob_cleanup_105)=true;
+            jsy::send(m,"system/ip",id(wifi_ip).state);
+            jsy::send(m,"system/mac",id(wifi_mac).state);
+            if(id(wifi_rssi).has_state())jsy::send(m,"system/wifi_rssi",jsy::fmt(id(wifi_rssi).state,0));
+          }
